@@ -9,6 +9,10 @@ jobs:
   diag:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        set: ['.', 'ядро убито|пароль|не дала|обычный|подмен|другой VPN|выбранный сервер', 'tun:|отмена|выбранный сервер']
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
@@ -30,9 +34,6 @@ jobs:
           done
           M
           sudo bash /tmp/mon.sh > /tmp/mon.log 2>&1 &
-          for t in "отмена, пока" "выбранный сервер"; do
-            echo "##### $t $(date +%T)"
-            sudo env "PATH=$PATH" scripts/lab.sh suite "$t" 2>&1 | cut -c1-300 | head -8
-            echo "конец $(date +%T)"
-          done
-          sudo cat /tmp/mon.log | head -700
+          sudo env "PATH=$PATH" scripts/lab.sh suite "${{ matrix.set }}" 2>&1 | while IFS= read -r l; do echo "$(date +%T) $l" | cut -c1-250; done | grep -E '✓|✗|text|за '
+          sudo df -h /run; sudo ls -la /run | grep tonnel; free -m
+          echo "MON"; sudo tail -n 1500 /tmp/mon.log
