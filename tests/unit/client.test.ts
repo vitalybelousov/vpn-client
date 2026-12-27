@@ -13,7 +13,7 @@ import { bindOutbound, buildTunConfig, buildTunnelConfig, DIRECT_ID, directOutbo
 import { compileSites } from '../../src/main/vpn/split.ts'
 import { coreBinary, Lab, type Kind } from '../lab/lab.ts'
 
-const ids = { rest: 'b831381d-6324-4d53-ad4f-8cda48b30811', vpn: 'b831381d-6324-4d53-ad4f-8cda48b30812', direct: 'b831381d-6324-4d53-ad4f-8cda48b30813' }
+const ids = { rest: 'b831381d-6324-4d53-ad4f-8cda48b30811', vpn: 'b831381d-6324-4d53-ad4f-8cda48b30812', direct: 'b831381d-6324-4d53-ad4f-8cda48b30813', guard: 'b831381d-6324-4d53-ad4f-8cda48b30814' }
 
 test('ответы networksetup и route разбираются так, как их пишет macOS', () => {
   expect(parseServices('An asterisk (*) denotes that a network service is disabled.\nWi-Fi\n*Thunderbolt Bridge\niPhone USB\n')).toEqual(['Wi-Fi', 'iPhone USB'])

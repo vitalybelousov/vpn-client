@@ -2,16 +2,17 @@ import { randomUUID } from 'node:crypto'
 import dns from 'node:dns/promises'
 import https from 'node:https'
 import os from 'node:os'
-import type { Split } from '../../shared/split.ts'
+import { guarded, type Split } from '../../shared/split.ts'
 import type { ConnectionView, LogEntry, Ping, Traffic, VpnMode, VpnPhase } from '../../shared/vpn.ts'
 import { CoreProcess, reservePorts, type Outbound, type RouteAccess } from '../core/coreProcess.ts'
-import { processesOf } from '../mac/apps.ts'
+import { processesOf, usesWebKit, WEBKIT } from '../mac/apps.ts'
 import type { Guard } from '../mac/guard.ts'
+import { barrierUp, type Hold } from '../mac/hold.ts'
 import {
   currentDns, defaultInterface, dnsScripts, findOtherVpn, hasGlobalIpv6, interfaceTo, listServices, proxyApplyScript, proxyRestoreScript, readProxy, servicesWithTunnelDns,
 } from '../mac/network.ts'
 import { MacError, run } from '../mac/shell.ts'
-import { startTun, tunIsUp, type TunHandle } from '../mac/tun.ts'
+import { releaseScript, runAsAdmin, startTun, tunIsUp, type TunHandle } from '../mac/tun.ts'
 import type { Endpoint } from '../probe/tunnel.ts'
 import { bindOutbound, buildTunnelConfig, DIRECT_ID, directOutbound, hostNames, STATS_ID, statsOutbound, UPSTREAM_DNS, type LocalPorts, type ProcessRules, type TunnelPlan } from './config.ts'
 import { readTraffic } from './traffic.ts'
@@ -29,6 +30,7 @@ export interface SessionDeps {
   /** Сумма ядра, записанная при сборке. null при запуске из исходников. */
   coreSha256: string | null
   guard: Guard
+  hold: Hold
   /** Все серверы, лучшие впереди. */
   candidates(): Candidate[]
   settings(): { autoSwitch: boolean; russianDirect: boolean; split: Split }
@@ -94,6 +96,13 @@ export class Session {
   #tun: TunHandle | null = null
   /** Какие программы знает туннель. Поменять их на ходу нельзя: для этого нужен пароль. */
   #tunApps = ''
+  /** Программы, которые нельзя выпускать без VPN, в текущем подключении. */
+  #guarded: string[] = []
+  /** Запасные маршруты не встали: при сбое программы окажутся без защиты. */
+  #unprotected = false
+  /** Защита стоит без VPN: прошлое подключение прервалось. Здесь названия защищённых программ. */
+  #held: string[] | null = null
+  #holdTimer: NodeJS.Timeout | null = null
   #log: LogEntry[] = []
   #dead = new Map<string, number>()
   #lock: Promise<unknown> = Promise.resolve()
@@ -139,14 +148,77 @@ export class Session {
     return {
       phase: this.#phase, mode: this.#mode, error: this.#error, since: this.#since, server: this.#active ? { id: this.#active.id, name: this.#active.name } : null,
       reserves: this.#reserves.map(reserve), pings: this.#pings, exit: this.#exit, traffic: this.#traffic, log: this.#log,
-      appsOutdated: this.#tun !== null && this.connected && JSON.stringify(this.#processes()) !== this.#tunApps,
+      appsOutdated: this.#tun !== null && this.connected && this.#appRules() !== this.#tunApps,
+      guard: this.#guardView(),
     }
   }
 
-  #processes(): ProcessRules {
-    const { apps } = this.#d.settings().split
-    const of = (route: 'vpn' | 'direct') => apps.filter((a) => a.route === route).flatMap((a) => processesOf(a)).sort()
-    return { vpn: of('vpn'), direct: of('direct') }
+  #guardView(): ConnectionView['guard'] {
+    if (this.#held) return { state: 'held', all: !this.#d.hold.read().tunnels.some(tunIsUp), apps: this.#held }
+    return this.#tun && this.#guarded.length ? { state: this.#unprotected ? 'failed' : 'on', all: false, apps: this.#guarded } : null
+  }
+
+  #appRules = () => JSON.stringify(this.#d.settings().split.apps.map((a) => [a.path, a.route, !!a.guard]).sort())
+
+  async #processes(): Promise<ProcessRules> {
+    const { split } = this.#d.settings()
+    const guard = guarded(split)
+    const of = (list: typeof guard) => list.flatMap((a) => processesOf(a)).sort()
+    const web = await Promise.all(guard.map((a) => usesWebKit(a.path)))
+    return { vpn: of(split.apps.filter((a) => a.route === 'vpn' && !a.guard)), direct: of(split.apps.filter((a) => a.route === 'direct')), guard: of(guard), shared: web.includes(true) ? [WEBKIT] : [] }
+  }
+
+  // ───────────── защита без VPN ─────────────
+
+  get held() {
+    return this.#held !== null
+  }
+
+  /** Смотрит, не осталась ли защита от прерванного подключения. Вызывается, только когда VPN выключен. */
+  async checkHold(): Promise<void> {
+    const held = (await barrierUp()) ? this.#d.hold.read().apps : null
+    if (this.#tun) return
+    const changed = JSON.stringify(held) !== JSON.stringify(this.#held)
+    this.#held = held
+    if (!held && this.#holdTimer) this.#holdTimer = (clearInterval(this.#holdTimer), null)
+    if (held && !this.#holdTimer) {
+      this.#holdTimer = setInterval(() => {
+        if (this.#phase === 'off') void this.checkHold().then(() => this.#d.onChange())
+      }, 3000)
+      this.#holdTimer.unref()
+    }
+    if (changed) this.#d.onChange()
+  }
+
+  /** Стоят ли запасные маршруты. Без них падение туннеля открыло бы путь мимо VPN, и об этом нужно сказать. */
+  async #checkBarrier() {
+    if (!this.#guarded.length) return
+    const bad = !(await barrierUp())
+    if (bad && !this.#unprotected) {
+      this.#note('Защита программ не включилась: при сбое VPN они могут выйти в интернет напрямую', 'bad')
+      this.#d.notify('Защита программ не включилась. Переподключитесь')
+    }
+    this.#unprotected = bad
+  }
+
+  /** Снимает защиту после сбоя. */
+  release(): Promise<boolean> {
+    return this.#exclusive(async () => {
+      if (this.#phase !== 'off' || !this.#held) return true
+      this.#d.hold.stop()
+      const gone = async () => {
+        for (let i = 0; i < 20; i++) {
+          if (!(await barrierUp())) return true
+          await new Promise((r) => setTimeout(r, 300))
+        }
+        return false
+      }
+      // Тот, кто держал защиту, мог сам исчезнуть. Тогда её снимает администратор.
+      if (!(await gone())) await runAsAdmin(releaseScript(), undefined, 'Чтобы снять защиту и вернуть интернет, macOS просит пароль администратора.').catch(() => {})
+      await this.checkHold()
+      if (!this.#held) this.#note('Защита снята, программы выходят в интернет без VPN', 'warn')
+      return !this.#held
+    })
   }
 
   #set(phase: VpnPhase) {
@@ -191,7 +263,9 @@ export class Session {
         return true
       } catch (e) {
         const stopped = this.#abort.signal.aborted
-        await this.#teardown()
+        // Если защита уже стояла, неудачное подключение её не снимает.
+        await this.#teardown(this.#held !== null)
+        await this.checkHold()
         this.#active = null
         this.#reserves = []
         if (!stopped) {
@@ -214,7 +288,7 @@ export class Session {
     const services = await listServices()
     if (!services.length) throw new SessionError('В macOS нет ни одного включённого сетевого подключения')
     const before = await Promise.all(services.map(readProxy))
-    const other = await findOtherVpn(before)
+    const other = await findOtherVpn(before, this.#held ? this.#d.hold.read().tunnels : [])
     if (other && !(force && mode === 'proxy')) {
       throw Object.assign(new SessionError('Сейчас включён другой VPN. Отключите его, например в Happ, и повторите'), { canForce: mode === 'proxy' })
     }
@@ -225,7 +299,7 @@ export class Session {
     this.#localDns = mode === 'tun' ? await currentDns() : []
 
     const [port] = await reservePorts(1)
-    this.#ports = mode === 'proxy' ? { http: port! } : { link: { port: port!, ids: { rest: randomUUID(), vpn: randomUUID(), direct: randomUUID() } } }
+    this.#ports = mode === 'proxy' ? { http: port! } : { link: { port: port!, ids: { rest: randomUUID(), vpn: randomUUID(), direct: randomUUID(), guard: randomUUID() } } }
     this.#check()
 
     const all = this.#d.candidates()
@@ -257,11 +331,15 @@ export class Session {
     this.#d.guard.arm(dnsPlan.restore)
     this.#d.guard.notePid(this.#core!.pid)
     this.#check()
-    const apps = this.#processes()
-    this.#tunApps = JSON.stringify(apps)
-    this.#tun = await startTun({ signal: this.#abort.signal, core: this.#d.coreBinary, sha256: this.#d.coreSha256, dir: this.#d.guard.dir, link: this.#ports.link!, ipv6: hasGlobalIpv6(), apps, dns: dnsPlan })
+    const names = guarded(this.#d.settings().split).map((a) => a.name)
+    this.#tunApps = this.#appRules()
+    const apps = await this.#processes()
+    this.#tun = await startTun({ signal: this.#abort.signal, core: this.#d.coreBinary, sha256: this.#d.coreSha256, dir: this.#d.guard.dir, link: this.#ports.link!, ipv6: hasGlobalIpv6(), apps, dns: dnsPlan, hold: this.#d.hold, takeover: this.#held !== null, names })
+    this.#guarded = names
     this.#check()
-    if (!(await this.#systemWorks())) throw new SessionError('Туннель включился, но сайты через него не открываются. Прежние настройки возвращены')
+    if (!(await this.#systemWorks())) throw new SessionError(this.#held ? 'Туннель включился, но сайты через него не открываются. Защита осталась включённой' : 'Туннель включился, но сайты через него не открываются. Прежние настройки возвращены')
+    await this.#checkBarrier()
+    this.#held = null
   }
 
   /** Обычный запрос компьютера, без прокси: проверяет маршруты, DNS и сервер разом. */
@@ -398,7 +476,8 @@ export class Session {
     const life = this.#abort.signal
     while (!life.aborted) {
       const started = Date.now()
-      if (this.#tun && !tunIsUp(this.#tun.name)) return void this.#lostTunnel()
+      if (this.#tun && !tunIsUp(this.#tun.name) && !(this.#guarded.length && (await this.#tunnelReturned()))) return void this.#lostTunnel()
+      if (life.aborted) return
       if (signature() !== this.#network) await this.#networkChanged()
       if (life.aborted) return
 
@@ -535,15 +614,29 @@ export class Session {
       if (this.#ports.link) this.#localDns = await currentDns()
       this.#note('Сеть изменилась, подключение обновлено')
       await this.#relaunch()
+      await this.#checkBarrier()
     })
   }
 
+  /** Туннель упал, но есть кого защищать. Его поднимет часть с правами администратора, а до тех пор интернет закрыт для всех. */
+  async #tunnelReturned(): Promise<boolean> {
+    this.#set('offline')
+    this.#note('Туннель перезапускается. Интернет ненадолго закрыт, чтобы защитить программы', 'warn')
+    for (let i = 0; i < 60; i++) {
+      await sleep(250, this.#abort.signal)
+      if (this.#abort.signal.aborted || (this.#tun && tunIsUp(this.#tun.name))) return true
+    }
+    return false
+  }
+
   async #lostTunnel() {
-    this.#tun = null
+    const keep = this.#guarded.length > 0
+    if (!keep) this.#tun = null
     await this.#exclusive(async () => {
       if (this.#phase === 'off' || this.#abort.signal.aborted) return
       this.#abort.abort()
-      await this.#teardown()
+      await this.#teardown(keep)
+      await this.checkHold()
       this.#finish('Туннель закрылся, VPN выключен. Подключитесь снова')
       this.#d.notify('Туннель закрылся, VPN выключен')
     })
@@ -602,17 +695,20 @@ export class Session {
       this.#address = addressOf(this.#iface)
       await this.#relaunch()
       this.#note('Компьютер проснулся, подключение обновлено')
+      await this.#checkBarrier()
     })
   }
 
-  disconnect(): Promise<void> {
+  /** keepGuard — не снимать защиту: сразу после этого приложение подключится снова. */
+  disconnect(keepGuard = false): Promise<void> {
     if (this.#phase === 'off') return Promise.resolve()
     this.#abort.abort()
     this.#run.abort()
     this.#set('stopping')
     return this.#exclusive(async () => {
       if (this.#phase === 'off') return
-      const clean = await this.#teardown()
+      const clean = await this.#teardown(keepGuard)
+      await this.checkHold()
       this.#finish(clean ? null : 'Не удалось вернуть сетевые настройки. Откройте «Системные настройки» → «Сеть» и проверьте прокси и DNS')
       this.#note('Отключено')
     })
@@ -629,14 +725,16 @@ export class Session {
   }
 
   /** Сначала возвращаем систему, потом гасим ядро: иначе был бы миг, когда трафику некуда идти. */
-  async #teardown(): Promise<boolean> {
+  async #teardown(keepGuard = false): Promise<boolean> {
     this.#run.abort()
     let clean = true
     // DNS вернула часть с правами администратора. Проверяем, а не делаем второй раз: обычному пользователю это запрещено.
     let restored = false
     if (this.#tun) {
-      clean = await this.#tun.stop()
+      clean = await (keepGuard && this.#guarded.length ? this.#tun.hold() : this.#tun.stop())
       this.#tun = null
+      this.#guarded = []
+      this.#unprotected = false
       restored = clean && (await servicesWithTunnelDns().catch(() => ['?'])).length === 0
     }
     clean = (await this.#d.guard.disarm(restored)) && clean

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
-import { nothingChosen, opposite, type InstalledApp, type Route } from '../shared/split.ts'
+import { guarded, nameList, nothingChosen, opposite, type AppChoice, type InstalledApp, type Route } from '../shared/split.ts'
 import type { AppState, Bridge, Reply } from '../shared/vpn.ts'
 import { Close, Search } from './icons.tsx'
 
@@ -85,7 +85,8 @@ function Apps({ state, api, act }: Omit<Props, 'onReconnect'>) {
   useEffect(() => {
     void api.installedApps().then(setInstalled, () => setInstalled([]))
   }, [api])
-  const route = new Map(apps.map((a) => [a.path, a.route]))
+  const route = new Map(apps.map((a): [string, AppChoice] => [a.path, a.guard ? 'guard' : a.route]))
+  const safe = guarded(state.prefs.split)
   const list = useMemo(() => {
     const known = new Set(installed?.map((a) => a.path))
     const added = apps.filter((a) => !known.has(a.path)).map((a): InstalledApp => ({ path: a.path, name: a.name, icon: null }))
@@ -102,13 +103,16 @@ function Apps({ state, api, act }: Omit<Props, 'onReconnect'>) {
         <button onClick={() => act(api.chooseApp(opposite(rest)))}>Другая программа…</button>
       </div>
       {safari && <p className="dim">Правило для Safari действует и на другие программы, которые показывают сайты средствами macOS, например «Почту».</p>}
+      {safe.length > 0
+        ? <p className="dim">{nameList(safe.map((a) => a.name))}: только через VPN. Если VPN прервётся, интернета здесь не будет, пока вы не подключитесь снова или не снимете защиту. С некоторыми программами закроется и Safari.</p>
+        : <p className="dim">Выберите «Только через VPN», чтобы программа не показала ваш настоящий адрес, если VPN прервётся.</p>}
       <ul className="rules apps">
         {list.map((a) => (
           <li key={a.path} className={route.has(a.path) ? 'chosen' : ''}>
             {a.icon ? <img src={a.icon} alt="" width="24" height="24" /> : <i />}
             <span className="name" title={a.path}>{a.name}</span>
-            <select aria-label={`Как работает ${a.name}`} value={route.get(a.path) ?? ''} onChange={(e) => act(api.routeApp(a.path, (e.target.value || null) as Route | null))}>
-              <option value="">Как всё остальное</option><option value="vpn">{WAY.vpn}</option><option value="direct">{WAY.direct}</option>
+            <select aria-label={`Как работает ${a.name}`} value={route.get(a.path) ?? ''} onChange={(e) => act(api.routeApp(a.path, (e.target.value || null) as AppChoice | null))}>
+              <option value="">Как всё остальное</option><option value="vpn">{WAY.vpn}</option><option value="guard">Только через VPN</option><option value="direct">{WAY.direct}</option>
             </select>
           </li>
         ))}

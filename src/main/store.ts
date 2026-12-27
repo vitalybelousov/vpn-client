@@ -63,7 +63,7 @@ function readSplit(v: unknown): Split {
       return []
     }
   })
-  const apps = list(d.apps).flatMap((r): AppRule[] => (typeof r.path === 'string' && /^\/.+\.app$/i.test(r.path) && typeof r.name === 'string' ? [{ path: r.path, name: r.name, route: r.route as Route }] : []))
+  const apps = list(d.apps).flatMap((r): AppRule[] => (typeof r.path === 'string' && /^\/.+\.app$/i.test(r.path) && typeof r.name === 'string' ? [{ path: r.path, name: r.name, route: r.route as Route, ...(r.guard === true && r.route === 'vpn' ? { guard: true as const } : {}) }] : []))
   return { rest: d.rest === 'direct' ? 'direct' : 'vpn', apps, sites }
 }
 

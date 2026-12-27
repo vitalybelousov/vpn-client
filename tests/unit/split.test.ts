@@ -7,12 +7,12 @@ import { expect, test } from 'vitest'
 import { listApps, processesOf, resolveApp } from '../../src/main/mac/apps.ts'
 import { asciiJson } from '../../src/main/mac/tun.ts'
 import { Store } from '../../src/main/store.ts'
-import { buildTunConfig, buildTunnelConfig, DIRECT_ID } from '../../src/main/vpn/config.ts'
+import { buildTunConfig, buildTunnelConfig, DIRECT_ID, NO_PROCESSES } from '../../src/main/vpn/config.ts'
 import { compileSites, groupSites, parseAddress } from '../../src/main/vpn/split.ts'
 import { nothingChosen, splitSummary, type Split } from '../../src/shared/split.ts'
 import { coreBinary } from '../lab/lab.ts'
 
-const ids = { rest: 'b831381d-6324-4d53-ad4f-8cda48b30811', vpn: 'b831381d-6324-4d53-ad4f-8cda48b30812', direct: 'b831381d-6324-4d53-ad4f-8cda48b30813' }
+const ids = { rest: 'b831381d-6324-4d53-ad4f-8cda48b30811', vpn: 'b831381d-6324-4d53-ad4f-8cda48b30812', direct: 'b831381d-6324-4d53-ad4f-8cda48b30813', guard: 'b831381d-6324-4d53-ad4f-8cda48b30814' }
 
 test('адрес понимается в том виде, в каком его вставляют', () => {
   for (const [raw, want] of [
@@ -39,18 +39,18 @@ const build = (o: { tun: boolean; rest?: 'vpn' | 'direct'; sites?: Parameters<ty
 
 test('адрес важнее программы, программа важнее общего правила', () => {
   const cfg = build({ tun: true, rest: 'direct', sites: [{ address: 'site.example', route: 'vpn' }] })
-  const shared = cfg.routing.rules.filter((r: any) => r.inboundTag[0] === 'main' && r.network === 'tcp,udp').map((r: any) => [r.domain?.[0] ?? r.user?.[0] ?? 'остальное', r.outboundTag])
+  const shared = cfg.routing.rules.filter((r: any) => r.inboundTag[0] === 'main' && r.network === 'tcp,udp' && r.user?.[0] !== 'guard').map((r: any) => [r.domain?.[0] ?? r.user?.[0] ?? 'остальное', r.outboundTag])
   expect(shared).toEqual([['domain:site.example', 'out-1'], ['vpn', 'out-1'], ['direct', 'out-2'], ['остальное', 'out-2']])
   // То, что идёт через VPN, по-прежнему не выпускает QUIC и IPv6 мимо него.
-  expect(cfg.routing.rules.filter((r: any) => r.outboundTag === 'block').map((r: any) => r.domain?.[0] ?? r.user?.[0])).toEqual(['domain:site.example', 'domain:site.example', 'vpn', 'vpn'])
+  expect(cfg.routing.rules.filter((r: any) => r.outboundTag === 'block' && r.user?.[0] !== 'guard').map((r: any) => r.domain?.[0] ?? r.user?.[0])).toEqual(['domain:site.example', 'domain:site.example', 'vpn', 'vpn'])
   expect(cfg.dns.servers).toEqual([{ address: 'tcp://198.51.100.53', domains: ['domain:site.example'], skipFallback: true, tag: 'dns-remote' }, { address: 'tcp://198.51.100.53', tag: 'dns-remote' }])
   expect(JSON.stringify(build({ tun: false }).routing)).not.toMatch(/"user"/)
 })
 
 test('часть с правами администратора: программы узнаются по папке, прямого выхода у неё нет, ядро её принимает', () => {
   const apps = { vpn: processesOf({ path: '/Applications/Safari.app' }), direct: processesOf({ path: '/Applications/Мой «Клиент»\\ \'x\'.app' }) }
-  const cfg = buildTunConfig('utun300', { port: 1234, ids }, false, apps) as any
-  expect(cfg.outbounds.map((o: any) => [o.tag, o.protocol])).toEqual([['rest', 'vless'], ['vpn', 'vless'], ['direct', 'vless']])
+  const cfg = buildTunConfig('utun300', { port: 1234, ids }, false, { ...NO_PROCESSES, ...apps }) as any
+  expect(cfg.outbounds.map((o: any) => [o.tag, o.protocol])).toEqual([['rest', 'vless'], ['vpn', 'vless'], ['direct', 'vless'], ['guard', 'vless']])
   expect(cfg.routing.rules.map((r: any) => r.outboundTag)).toEqual(['vpn', 'direct'])
   expect(cfg.routing.rules[0].process).toContain('com.apple.WebKit.Networking')
   const text = asciiJson(cfg)

@@ -1,5 +1,11 @@
 #!/bin/sh
 # route -n get <куда>
+# route -q -n add|delete -inet|-inet6 <сеть> <шлюз> [-blackhole]: маршрут в никуда через lo0.
+# Соединения, привязанные к сетевой карте, его не замечают и на Mac, и здесь.
+if [ "$1 $2" = "-q -n" ]; then
+  v=-4; [ "$4" = -inet6 ] && v=-6
+  exec ip $v route $3 "$5" dev lo
+fi
 [ "$1 $2" = "-n get" ] || exit 1
 if [ "$3" = default ]; then d=$(ip route show default | grep -v 'dev utun' | sed -n 's/.* dev \([^ ]*\).*/\1/p' | head -n 1)
 else d=$(ip route get "$3" 2>/dev/null | sed -n 's/.* dev \([^ ]*\).*/\1/p' | head -n 1); fi

@@ -5,6 +5,7 @@ import { gzipSync } from 'node:zlib'
 import { afterAll, beforeAll, expect, test } from 'vitest'
 import { Controller } from '../../src/main/controller.ts'
 import { Guard } from '../../src/main/mac/guard.ts'
+import { Hold } from '../../src/main/mac/hold.ts'
 import { Store } from '../../src/main/store.ts'
 import { downloadSubscription } from '../../src/main/import/download.ts'
 import { ImportError } from '../../src/main/import/parse.ts'
@@ -115,7 +116,7 @@ test('http, чужой сертификат и мусор вместо ссыл�
 
 const makeController = (dir: string, notes: string[] = []) =>
   new Controller({
-    coreBinary: coreBinary(), coreSha256: null, version: '', testMode: true, guard: new Guard(dir), device: new DeviceRegistry(path.join(dir, 'device.json'), '1.2'),
+    coreBinary: coreBinary(), coreSha256: null, version: '', testMode: true, guard: new Guard(dir), hold: new Hold(dir), device: new DeviceRegistry(path.join(dir, 'device.json'), '1.2'),
     store: new Store(dir, { available: () => false, encrypt: () => Buffer.alloc(0), decrypt: () => '' }), onState: () => {}, notify: (t) => void notes.push(t),
     test: { ca, probeUrl: 'https://localhost/', whoamiUrl: 'https://localhost/', internetUrl: 'https://localhost/' },
   })

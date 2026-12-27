@@ -33,7 +33,11 @@ export function resetMac() {
   sh(`chmod -R a+rwX ${FAKE}; chmod a+rw /etc/netns/client/resolv.conf`)
 }
 
+/** Защита программ нарочно переживает приложение, поэтому после оборвавшейся проверки её остатки убираем сами. */
+const sweep = () => sh("pkill -9 -f '/var/run/[t]onnel[.]'; rm -rf /var/run/tonn[e]l.*; true")
+
 function network() {
+  sweep()
   sh(`ip netns del client 2>/dev/null; ip link del w0 2>/dev/null; for a in ${[SITE, DNS, POISON, ...SERVERS].join(' ')}; do ip addr del $a/32 dev lo 2>/dev/null; done; true`)
   sh(`set -e; ip netns add client; ip link add w0 type veth peer name en0; ip link set en0 netns client; ip addr add 192.168.77.1/24 dev w0; ip link set w0 up
 for a in ${[SITE, DNS, POISON, ...SERVERS].join(' ')}; do ip addr add $a/32 dev lo; done
@@ -42,7 +46,7 @@ ip netns exec client sh -c 'ip link set lo up; ip addr add ${ME}/24 dev en0; ip 
 
 function installShims() {
   const dir = path.join(root, 'tests/tun/shims')
-  const at: Record<string, string> = { networksetup: '/usr/sbin', scutil: '/usr/sbin', route: '/sbin', ifconfig: '/sbin', osascript: '/usr/bin', dscacheutil: '/usr/bin', security: '/usr/bin', open: '/usr/bin' }
+  const at: Record<string, string> = { networksetup: '/usr/sbin', scutil: '/usr/sbin', route: '/sbin', netstat: '/usr/sbin', ifconfig: '/sbin', osascript: '/usr/bin', dscacheutil: '/usr/bin', security: '/usr/bin', open: '/usr/bin' }
   for (const [f, to] of Object.entries(at)) sh(`install -m 755 ${dir}/${f} ${to}/${f}`)
   writeFileSync('/etc/sudoers.d/tonnel-lab', 'Defaults:tester !use_pty\ntester ALL=(ALL) NOPASSWD: /bin/sh\n', { mode: 0o440 })
   const bin = `${FAKE}/core`
@@ -203,6 +207,7 @@ async function main() {
   }).listen(9999, '192.168.77.1', () => console.log('МИР ГОТОВ'))
   const quit = () => {
     for (let i = 0; i < 4; i++) stop(i)
+    sweep()
     sh('nft delete table inet lab 2>/dev/null; ip netns del client; rm -f /etc/sudoers.d/tonnel-lab; true')
     process.exit(0)
   }

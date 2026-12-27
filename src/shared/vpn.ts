@@ -1,5 +1,5 @@
 import type { PlanView } from './plan.ts'
-import type { InstalledApp, Route, Split } from './split.ts'
+import type { AppChoice, InstalledApp, Route, Split } from './split.ts'
 
 export type VpnMode = 'proxy' | 'tun'
 
@@ -29,6 +29,15 @@ export interface Traffic {
   up: number
 }
 
+/** Защита программ, которые нельзя выпускать без VPN. */
+export interface GuardView {
+  /** on — VPN работает, защита наготове; failed — включить её не удалось; held — VPN прервался, программы закрыты. */
+  state: 'on' | 'failed' | 'held'
+  /** Туннель защиты сам не работает, поэтому интернет закрыт для всех. */
+  all: boolean
+  apps: string[]
+}
+
 export interface ConnectionView {
   phase: VpnPhase
   mode: VpnMode
@@ -43,6 +52,8 @@ export interface ConnectionView {
   log: LogEntry[]
   /** Выбор программ изменился после подключения и подействует только после нового. */
   appsOutdated: boolean
+  /** null, если защищать нечего. */
+  guard: GuardView | null
 }
 
 export interface QualityView {
@@ -123,12 +134,14 @@ export interface Bridge {
   setRest(route: Route): Promise<Reply>
   /** Добавляет или меняет адреса, null — убирает. В тексте может быть сразу несколько. */
   routeSites(text: string, route: Route | null): Promise<Reply>
-  routeApp(path: string, route: Route | null): Promise<Reply>
+  routeApp(path: string, route: AppChoice | null): Promise<Reply>
   installedApps(): Promise<InstalledApp[]>
   /** Программа не из списка: открывает окно выбора. */
   chooseApp(route: Route): Promise<Reply>
   /** Подключается заново к тому же серверу. */
   reconnect(): Promise<Reply>
+  /** Снимает защиту после сбоя: программы снова выходят в интернет напрямую. */
+  release(): Promise<Reply>
   copyReport(): Promise<Reply>
   installUpdate(): Promise<Reply>
   chooseUpdate(): Promise<Reply>
@@ -136,5 +149,5 @@ export interface Bridge {
   dismissUpdate(): Promise<Reply>
 }
 
-export const METHODS = ['state', 'importText', 'importClipboard', 'registerDevice', 'refresh', 'openProvider', 'forget', 'connect', 'disconnect', 'search', 'stopSearch', 'setPrefs', 'setRest', 'routeSites', 'routeApp', 'installedApps', 'chooseApp', 'reconnect', 'copyReport', 'installUpdate', 'chooseUpdate', 'checkUpdate', 'dismissUpdate'] as const
+export const METHODS = ['state', 'importText', 'importClipboard', 'registerDevice', 'refresh', 'openProvider', 'forget', 'connect', 'disconnect', 'search', 'stopSearch', 'setPrefs', 'setRest', 'routeSites', 'routeApp', 'installedApps', 'chooseApp', 'reconnect', 'release', 'copyReport', 'installUpdate', 'chooseUpdate', 'checkUpdate', 'dismissUpdate'] as const
 export const CHANNEL = (m: string) => `tonnel:${m}`
