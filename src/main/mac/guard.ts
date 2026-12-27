@@ -56,8 +56,15 @@ rm -rf ${q(this.dir)}
     if (!existsSync(this.dir)) return true
     let ok = true
     if (this.dirty && !alreadyRestored) ok = (await run('/bin/sh', [this.#file('restore.sh')], 20_000)).code === 0
+    // После аварии прежний сторож может одновременно с нами всё вернуть и убрать каталог. Значит, чинить уже нечего.
+    if (!existsSync(this.dir)) return true
     if (!ok) return false
-    writeFileSync(this.#file('done'), '')
+    try {
+      writeFileSync(this.#file('done'), '')
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT') return true
+      throw e
+    }
     rmSync(this.#file('restore.sh'), { force: true })
     return true
   }
