@@ -83,7 +83,10 @@ try {
   await shot('a2-offer'); await shot('a2-offer-dark', true); await fits(); await size(860, 600); await shot('a2-offer-small'); await fits(); await extraLine(true); await fits(); await extraLine(false); await size(960, 680)
   await toggle(true); await popHas('.offer', 'сейчас стабильнее'); await popShot('p5-offer'); await toggle(false);
   await page.click('.offer .yes'); await page.waitForFunction((n) => !document.querySelector('.status p')?.textContent?.includes(n), was); await has('.status', 'Подключено'); assert.equal(await page.locator('.offer').count(), 0); step('сервер скачет: окно предложило замену, переключились по кнопке')
-  await world(`/shake?i=${at}&on=0`); await world('/more?on=0'); await page.click('[aria-label="Обновить подписку"]'); await page.waitForFunction(() => document.querySelectorAll('.row').length === 4)
+  await world(`/shake?i=${at}&on=0`)
+  // Предложить могли и сервер, которого в обычной подписке нет. Возвращаемся на тот, который в ней останется.
+  if (info.servers.indexOf(await curl()) > 3) { await page.click('.row:has-text("Германия")'); await has('.status', 'Германия'); await has('.status', 'Подключено') }
+  await world('/more?on=0'); await page.click('[aria-label="Обновить подписку"]'); await page.waitForFunction(() => document.querySelectorAll('.row').length === 4)
   await page.click('text=Найти лучший');
   await has('.progress', 'минуту', 60_000); assert.equal(await page.locator('.row .ms small').count(), 4); await page.waitForTimeout(1500); await has('.group-main', 'Лучшие, проверяю минуту'); assert.equal(await page.locator('.group-top .row').count(), 1); await shot('c4-search'); await page.waitForSelector('.note.good', { timeout: 60_000 }); await shot('c5-found'); assert.equal(await page.locator('.bars').count(), 4, (await page.locator('.row').evaluateAll((l) => l.map((x) => (x as HTMLElement).innerText + ' | ' + (x as HTMLElement).title))).join('\n')); step('подбор не прервал подключение')
   // Фильтры прячут строки, но не трогают подключение и запасные серверы.
