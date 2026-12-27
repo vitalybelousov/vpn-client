@@ -45,7 +45,16 @@ case "${1:-}" in
     ;;
   suite)
     start_world
-    in_client node tests/tun/client.ts "${2:-.}"
+    # Каждая проверка в своём процессе, как и приложение у человека. В одном долгом процессе Linux
+    # запоминает DNS выключенного туннеля и спрашивает имена у него, на Mac этим занимается система.
+    names=$(in_client node tests/tun/client.ts --list "${2:-.}")
+    [ -n "$names" ] || { echo "Нет проверок с названием «$2»" >&2; exit 1; }
+    count=0
+    while IFS= read -r name; do
+      in_client node tests/tun/client.ts --one "$name" < /dev/null
+      count=$((count + 1))
+    done <<< "$names"
+    printf '\nПройдено: %s\n' "$count"
     ;;
   ui)
     start_world

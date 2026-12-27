@@ -72,10 +72,13 @@ const clean = async (what: string) => {
   for (const s of mac().services) for (const p of Object.values(s.proxy) as any[]) assert.equal(p.on, false, `${what}: остался прокси`)
   assert.deepEqual(mac().services.map((s: any) => s.dns), [[], [], ['9.9.9.9']], `${what}: DNS не вернулся`)
 }
-const only = process.argv[2]
+// --list печатает названия, --one запускает одну проверку по точному названию: так их вызывает lab.sh.
+const [how, exact] = process.argv.slice(2)
+const only = how === '--list' || how === '--one' ? exact : how
 let passed = 0
 const test = async (name: string, f: () => Promise<void>) => {
-  if (only ? !new RegExp(only).test(name) : false) return
+  if (only && !(how === '--one' ? name === only : new RegExp(only).test(name))) return
+  if (how === '--list') return console.log(name)
   await world('/internet-on'); await world('/reset'); for (let i = 0; i < 4; i++) await world(`/start?i=${i}`); await world('/clear')
   const t = Date.now()
   try { await f(); await sleep(300); await clean(name); passed++; console.log(`✓ ${name} (${((Date.now() - t) / 1000).toFixed(1)} с)`) } catch (e) { console.log(`✗ ${name}\n`, e); process.exitCode = 1; throw e }
@@ -249,7 +252,7 @@ try {
     await a.c.disconnect(); await a.c.connect(a.id(NL)); assert.ok((a.con().traffic?.down ?? 0) < 100_000, 'новое подключение начинается с нуля'); await a.c.shutdown()
   })
   if (only === 'ДЕРЖАТЬ') { await connect(process.argv[3] as VpnMode); console.log('ПОДКЛЮЧЕНО'); await sleep(1e8) }
-  console.log(`\nПройдено: ${passed}`)
+  if (how === '--one') assert.equal(passed, 1); else if (how !== '--list') console.log(`\nПройдено: ${passed}`)
 } catch { process.exitCode = 1 }
 function execOut(c: string) { return new Promise<string>((r) => execFile('/bin/sh', ['-c', c], (_e, o) => r(o))) }
 void existsSync
