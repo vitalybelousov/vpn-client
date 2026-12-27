@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { jitterWord, pingStats } from '../../src/shared/live.ts'
+import { pingStats } from '../../src/shared/live.ts'
 import type { Ping } from '../../src/shared/vpn.ts'
 import { vpnTraffic } from '../../src/main/vpn/traffic.ts'
 
@@ -25,10 +25,6 @@ test('после смены сервера и за пределами трёх �
   expect(pingStats(pings([900, 900, 'смена']))).toBeNull()
   expect(pingStats(pings([900, 900, 'смена', 40, 42]))).toMatchObject({ mean: 41, max: 42 })
   expect(pingStats([{ t: 0, ms: 900, shaky: false }, { t: 200_000, ms: 40, shaky: false }])).toMatchObject({ mean: 40, max: 40 })
-})
-
-test('слова о ровности', () => {
-  expect([0, 10, 11, 30, 31, 60, 61].map(jitterWord)).toEqual(['ровно', 'ровно', 'почти ровно', 'почти ровно', 'скачет', 'скачет', 'сильно скачет'])
 })
 
 test('трафик: прямые сайты вычитаются, проверки интернета самим приложением на счёт не влияют', () => {

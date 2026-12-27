@@ -18,6 +18,12 @@ test('без VPN сверху лучшие из последней провер�
   expect(show(groupServers([s('а')], [s('а')], null, [], null))).toEqual([['Все серверы', 'а']])
 })
 
+test('остальные: сначала ровные, внутри по отклику, подведшие и непроверенные ниже', () => {
+  const all = [s('т', q('scan', null)), s('н'), s('о', q('scan', 20)), s('п', q('short', 30), { failed: true }), s('к', q('final', 50, 120)), s('ч', q('final', 73, 98)), s('б', q('short', 85)), s('а', q('final', 77))]
+  expect(show(groupServers(all, all, null, [], null).slice(1))).toEqual([['Остальные', 'бпонт']])
+  expect(show(groupServers(all, all, 'н', [], null))[1]).toEqual(['Остальные', 'абчкпот'])
+})
+
 test('на первом шаге ответившие поднимаются вверх, быстрые впереди', () => {
   const all = [s('о', q('scan', 90), { ...run(null), stale: true }), s('и', null, run(0.3)), s('м', q('scan', null)), s('д', q('scan', 120)), s('б', q('scan', 40)), s('в', q('scan', 30))]
   expect(show(groupServers(all, all, 'в', ['д'], 'screening'))).toEqual([['Сейчас включён', 'в'], ['Отвечают', 'бд'], ['Проверяются', 'и'], ['Ждут очереди', 'о'], ['Не отвечают', 'м']])

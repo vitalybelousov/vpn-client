@@ -8,6 +8,12 @@ export function steadiness(q: QualityView): { level: 1 | 2 | 3 | 4; text: string
   return s <= 12 ? { level: 4, text: 'ровно' } : s <= STEADY_SPREAD ? { level: 3, text: 'почти ровно' } : s <= 90 ? { level: 2, text: 'скачет' } : { level: 1, text: 'сильно скачет' }
 }
 
+/** Как работает включённый сервер. Те же слова, что и в его строке списка. */
+export const steadyWord = ({ servers, connection }: AppState): string | null => {
+  const q = servers.find((x) => x.id === connection.server?.id)?.quality
+  return (q?.ok && steadiness(q)?.text) || null
+}
+
 export type Level = 'steady' | 'almost' | 'rough' | 'bad' | 'silent' | 'unknown'
 export const LEVELS: { id: Level; name: string; bars: number }[] = [
   { id: 'steady', name: 'Ровно', bars: 4 },
@@ -34,6 +40,16 @@ export function levelLabel(levels: Level[]): string {
   if (!on.length) return 'Ничего не выбрано'
   return on.length === 1 ? on[0]!.name : `${on[0]!.name} и ещё ${on.length - 1}`
 }
+
+/** Чем ровнее, тем выше, равные по отклику. Подведший недавно стоит после ровных, но выше тех, о ком известно меньше. */
+const place = (s: ServerView): number => {
+  const level = levelOf(s)
+  if (level === 'silent') return 8
+  if (level === 'unknown') return s.quality ? 5 : 6
+  if (!s.quality!.ok) return 7
+  return s.failed ? 4 : 4 - steadiness(s.quality!)!.level
+}
+const byPlace = (a: ServerView, b: ServerView) => place(a) - place(b) || (a.quality?.median ?? 0) - (b.quality?.median ?? 0)
 
 export type Stage = NonNullable<AppState['search']>['stage']
 export interface Group {
@@ -83,6 +99,6 @@ export function groupServers(all: ServerView[], shown: ServerView[], activeId: s
   const top = activeId ? [...active, ...spare] : all.filter((x) => x.quality?.ok && x.quality.tier === 'final').slice(0, 5)
   return some([
     { id: 'top', title: !activeId ? 'Лучшие по последней проверке' : spare.length ? 'Включён и запасные' : 'Сейчас включён', items: top },
-    { id: 'rest', title: top.length ? 'Остальные' : 'Все серверы', items: shown.filter((x) => !top.includes(x)) },
+    { id: 'rest', title: top.length ? 'Остальные' : 'Все серверы', items: shown.filter((x) => !top.includes(x)).sort(byPlace) },
   ])
 }

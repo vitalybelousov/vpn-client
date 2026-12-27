@@ -38,17 +38,19 @@ done
 [ -e ${q(this.#file('done'))} ] && exit 0
 [ -e ${q(this.#file('restore.sh'))} ] || exit 0
 /bin/sh ${q(this.#file('restore.sh'))}
-P=$(cat ${q(this.#file('core.pid'))} 2>/dev/null)
-[ -n "$P" ] && ps -p "$P" -o command= | grep -q ${q(CORE_NAME)} && kill -9 "$P"
+for P in $(cat ${q(this.#file('core.pid'))} 2>/dev/null); do
+  ps -p "$P" -o command= | grep -q ${q(CORE_NAME)} && kill -9 "$P"
+done
 rm -rf ${q(this.dir)}
 `
     // Своя группа процессов: сигнал приложению сторожа не заденет.
     spawn('/bin/sh', ['-c', script], { detached: true, stdio: 'ignore', cwd: '/' }).unref()
   }
 
-  /** Ядро перезапускается при смене сервера, сторож должен знать текущее. */
-  notePid(pid: number | undefined) {
-    if (pid && existsSync(this.dir)) writeFileSync(this.#file('core.pid'), String(pid), { mode: 0o600 })
+  /** Ядра перезапускаются при смене сервера и запасных, сторож должен знать все текущие. */
+  notePids(...pids: (number | undefined)[]) {
+    const known = pids.filter((p) => p !== undefined)
+    if (known.length && existsSync(this.dir)) writeFileSync(this.#file('core.pid'), known.join('\n'), { mode: 0o600 })
   }
 
   /** Возвращает настройки и отпускает сторожа. */

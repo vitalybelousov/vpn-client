@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
-import { jitterWord, pingStats } from '../shared/live.ts'
+import { steadyWord } from '../shared/groups.ts'
+import { pingStats } from '../shared/live.ts'
 import { volume } from '../shared/plan.ts'
 import { megabits } from '../shared/live.ts'
 import { nameList, splitSummary } from '../shared/split.ts'
@@ -115,7 +116,7 @@ export function Panel({ state, onConnect, onDisconnect, onSwitch, onDismissAdvic
             : <Pulse pings={c.pings} />}
           <dl>
             <div><dt>Пинг</dt><dd>{ping ? `средний ${Math.round(ping.mean)}, макс. ${Math.round(ping.max)} мс` : '—'}</dd></div>
-            <div title="Насколько соседние ответы сервера отличаются друг от друга. Чем меньше, тем ровнее звонки и игры"><dt>Скачки пинга</dt><dd>{!ping ? '—' : ping.jitter === null ? 'считаю…' : <>{Math.round(ping.jitter)} мс <span className="dim">{jitterWord(ping.jitter)}</span></>}</dd></div>
+            <div title="Насколько соседние ответы сервера отличаются друг от друга. Чем меньше, тем ровнее звонки и игры"><dt>Скачки пинга</dt><dd>{!ping ? '—' : ping.jitter === null ? 'считаю…' : <>{Math.round(ping.jitter)} мс <span className="dim">{steadyWord(state)}</span></>}</dd></div>
             <div title="Прошло через VPN с момента подключения. Проверки серверов и замер скорости сюда не входят"><dt>Трафик</dt><dd>{c.traffic ? <><span role="img" aria-label="Скачано">↓</span> {volume(c.traffic.down)} <span className="sent" role="img" aria-label="Отправлено">↑</span> {volume(c.traffic.up)}</> : '—'}</dd></div>
             <Speed speed={state.speed} disabled={c.phase !== 'on' || state.search !== null} onSpeed={onSpeed} />
             <div><dt>Вас видят из</dt><dd>{c.exit && c.phase === 'on' ? <>{c.exit.country ? country.of(c.exit.country) : 'другой страны'} <span className="dim">{c.exit.ip}</span></> : c.phase === 'on' ? 'уточняю…' : '—'}</dd></div>

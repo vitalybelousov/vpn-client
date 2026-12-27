@@ -129,6 +129,11 @@ export class CoreProcess extends EventEmitter<{ exit: [] }> {
     return e.access
   }
 
+  /** Работает ли маршрут с этими же настройками. */
+  serves({ id, outbound }: CoreRoute): boolean {
+    return this.running && JSON.stringify(this.#entries.get(id)?.outbound) === JSON.stringify(outbound)
+  }
+
   /** Номер маршрута в настройках ядра. */
   tag(id: string): number {
     return this.#entries.get(id)!.tag
