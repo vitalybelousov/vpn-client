@@ -75,6 +75,8 @@ finish() {
   stop_core
   [ "$KEEP" = 1 ] || barrier_down
   rm -rf "$R"
+  # Просьба убрана последней: по этому приложение видит, что туннель больше не поднимется.
+  rm -f ${q(o.stopFile)}
 }
 start_core() {
   "$R/tonnel-core" run -config "$R/$CONFIG.json" </dev/null >"$R/log" 2>&1 &
@@ -209,8 +211,12 @@ export async function startTun(o: { signal: AbortSignal; core: string; sha256: s
   const name = freeName()
   const guard = o.apps.guard.length > 0
   const stopFile = guard ? o.hold.stopFile(name) : path.join(o.dir, `stop-${name}`)
+  let started = false
   const stop = async () => {
-    if (existsSync(path.dirname(stopFile))) writeFileSync(stopFile, '')
+    const asked = existsSync(path.dirname(stopFile))
+    if (asked) writeFileSync(stopFile, '')
+    // Туннеля может не быть прямо сейчас, потому что его ядро перезапускается. Поэтому ждём и ответа, а не только пропажи.
+    if (asked && started) await until(() => !existsSync(stopFile), 40)
     return (await until(() => !tunIsUp(name), 40)) && (!guard || until(async () => !(await barrierUp()), 20))
   }
   const hold = async () => {
@@ -235,6 +241,7 @@ export async function startTun(o: { signal: AbortSignal; core: string; sha256: s
     else if (guard) o.hold.hold(name)
     throw e
   }
+  started = true
   if (guard) o.hold.write({ tunnels: [name], apps: o.names })
   else if (o.takeover) o.hold.clear()
   return { name, stop, hold }
