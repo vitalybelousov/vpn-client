@@ -1,6 +1,7 @@
 import type { SkippedEntry } from '../../shared/types.ts'
 import { decodeBase64, linkScheme, parseLink, safeLabel } from './links.ts'
 import { EntryError, fingerprintOf, isPlaceholder, type ParsedNode } from './node.ts'
+import { planLine, type PlanMeta } from './plan.ts'
 import { detectJson, parseXrayConfig, serverOf } from './xrayJson.ts'
 import { extractYamlProxies, parseYamlProxy } from './yaml.ts'
 
@@ -29,6 +30,7 @@ export interface ParseResult {
   duplicates: number
   notices: string[]
   title: string | null
+  meta: PlanMeta
 }
 
 export const MAX_BYTES = 10 * 1024 * 1024
@@ -69,6 +71,7 @@ export function parseSource(input: string, opts: { allowLoopback?: boolean } = {
 
   const entries: { position: number; label: string; parse: () => ParsedNode }[] = []
   let title: string | null = null
+  const meta: PlanMeta = {}
 
   if (/^[[{]/.test(text)) {
     let data: unknown
@@ -100,6 +103,7 @@ export function parseSource(input: string, opts: { allowLoopback?: boolean } = {
     for (const line of lines) {
       const t = /^#\s*profile-title\s*:\s*(.+)$/i.exec(line)
       if (t) title = decodeTitle(t[1]!)
+      Object.assign(meta, planLine(line))
       // Служебные строки подписки: комментарии и правила маршрутизации.
       if (line.startsWith('#') || line.startsWith('//') || /^happ:\/\/routing/i.test(line)) continue
       if (++position > MAX_ENTRIES) break
@@ -148,5 +152,5 @@ export function parseSource(input: string, opts: { allowLoopback?: boolean } = {
     }
     throw new ImportError(`Ни одну из ${entries.length} записей не удалось использовать. Первая причина: ${skipped[0]?.reason ?? 'нет данных'}`, HOW_TO)
   }
-  return { nodes, skipped, total: entries.length, duplicates, notices, title }
+  return { nodes, skipped, total: entries.length, duplicates, notices, title, meta }
 }

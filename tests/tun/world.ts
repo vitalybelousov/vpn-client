@@ -105,6 +105,8 @@ async function main() {
   const keyPem = cert.key.join('\n').replaceAll('RSA PRIVATE KEY', 'PRIVATE KEY')
   const pin = createHash('sha256').update(Buffer.from(cert.certificate.filter((l) => l && !l.startsWith('-')).join(''), 'base64')).digest('hex')
   let subscription = ''
+  /** Что «провайдер» сообщает об остатке: потрачено ГБ из 100 и сколько дней осталось. */
+  let plan = { used: 38, days: 18 }
   /** Подставной репозиторий обновлений. */
   let release: { version: string; file: Buffer } | null = null
   const site: http.RequestListener = (req, res) => {
@@ -112,7 +114,10 @@ async function main() {
     log.site.push({ ip, host: String(req.headers.host), path: String(req.url) })
     if (req.url === '/generate_204') return void res.writeHead(204).end()
     if (req.url === '/cdn-cgi/trace') return void res.end(`fl=1\nip=${ip}\nloc=NL\n`)
-    if (req.url === '/sub') return void res.end(subscription)
+    if (req.url === '/sub') {
+      const at = (days: number) => Math.floor(Date.now() / 1000) + days * 86400
+      return void res.writeHead(200, { 'Subscription-Userinfo': `upload=0; download=${plan.used * 1024 ** 3}; total=${100 * 1024 ** 3}; expire=${at(plan.days)}`, 'Subscription-Refill-Date': String(at(5)), 'Profile-Web-Page-Url': 'https://lk.test/' }).end(subscription)
+    }
     if (req.headers.host === 'updates.test') {
       if (release && req.url === '/repo/latest.json') return void res.end(JSON.stringify({ version: release.version }))
       if (release && req.url === `/repo/Tonnel-${release.version}.tonnelupdate`) return void res.end(release.file)
@@ -187,7 +192,8 @@ async function main() {
     else if (u.pathname === '/log') out = log
     else if (u.pathname === '/clear') (log.site.length = 0), (log.dns.length = 0), (log.udp.length = 0)
     else if (u.pathname === '/publish') release = { version: u.searchParams.get('v')!, file: Buffer.concat(await req.toArray()) }
-    else if (u.pathname === '/reset') resetMac(), (release = null)
+    else if (u.pathname === '/plan') plan = { used: Number(u.searchParams.get('used')), days: Number(u.searchParams.get('days')) }
+    else if (u.pathname === '/reset') resetMac(), (release = null), (plan = { used: 38, days: 18 })
     else if (u.pathname === '/swap') {
       // Ответ уходит раньше, чем пропадёт связь.
       const [from, to] = [u.searchParams.get('from'), u.searchParams.get('to')]

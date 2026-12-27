@@ -1,13 +1,15 @@
 import os from 'node:os'
 import { computeMetrics, exclusionReason, screeningVerdict } from '../shared/metrics.ts'
 import { DEFAULT_SETTINGS, type Settings } from '../shared/types.ts'
+import { planWarnings, type PlanView } from '../shared/plan.ts'
 import type { AppState, Reply, SearchView, ServerView, UpdateView } from '../shared/vpn.ts'
 import { buildCoreConfig, CoreProcess, CoreStartError, findRejectedRoutes } from './core/coreProcess.ts'
 import { Runner, type NodeState } from './engine/runner.ts'
 import type { DeviceRegistry } from './import/device.ts'
 import { downloadSubscription, limitError, trustedRoots } from './import/download.ts'
-import { fingerprintOf } from './import/node.ts'
+import { fingerprintOf, kinOf } from './import/node.ts'
 import { HAPP_MESSAGE, ImportError, parseSource, unwrapHappLink, type ImportedNode } from './import/parse.ts'
+import { parsePlan, type Plan, type PlanMeta } from './import/plan.ts'
 import type { Guard } from './mac/guard.ts'
 import { servicesWithTunnelDns } from './mac/network.ts'
 import { q, run } from './mac/shell.ts'
@@ -40,6 +42,9 @@ const WHOAMI_URL = 'https://www.cloudflare.com/cdn-cgi/trace'
 /** Публичные DNS-серверы трёх разных компаний. Нужны, только когда замолчали все серверы VPN. */
 const INTERNET_URLS = ['https://77.88.8.8/', 'https://1.1.1.1/', 'https://8.8.8.8/']
 const STALE_MS = 12 * 3600_000
+/** Как часто узнаём остаток и свежий список, пока приложение открыто. */
+const REFRESH_MS = 3600_000
+const TICK_MS = 60_000
 const ORDER = { final: 0, short: 1, scan: 2 } as const
 
 const PROTOCOL = { vless: 'VLESS', vmess: 'VMess', trojan: 'Trojan', shadowsocks: 'Shadowsocks', hysteria2: 'Hysteria2' } as const
@@ -62,6 +67,9 @@ export class Controller {
   #cancelSearch = false
   #counter = 0
   #timer: NodeJS.Timeout | null = null
+  #clock: NodeJS.Timeout | null = null
+  /** Когда в последний раз пробовали обновить подписку, удачно или нет. */
+  #triedAt = 0
   #endpoint: Endpoint
 
   constructor(o: ControllerOptions) {
@@ -107,8 +115,40 @@ export class Controller {
       }
     }
     this.#touch()
-    // Ключи у провайдеров меняются. Старый список остаётся, пока новый не загрузится целиком.
-    if (this.#secrets?.url && Date.now() - this.#secrets.updatedAt > STALE_MS) void this.refresh()
+    void this.tick()
+    this.#clock = setInterval(() => void this.tick(), TICK_MS)
+  }
+
+  /**
+   * Раз в час обновляет подписку: меняются и остаток, и ключи. Старый список остаётся, пока новый не загрузится целиком.
+   * Время сравниваем раз в минуту, а не ждём час одним таймером: после сна он сработал бы с опозданием.
+   */
+  async tick(now = Date.now()): Promise<void> {
+    this.#warn(now)
+    const s = this.#secrets
+    if (!s?.url || this.#sourceBusy || this.#search || this.#preparing) return
+    if (!['off', 'on'].includes(this.#session.phase)) return
+    if (now - this.#triedAt < REFRESH_MS || (s.plan !== undefined && now - s.updatedAt < REFRESH_MS)) return
+    this.#triedAt = now
+    const r = await this.#importUrl(s.url, false, true)
+    // Разовая неудача по расписанию человеку не важна: список ещё свежий.
+    this.#sourceError = r.ok || now - s.updatedAt < STALE_MS ? null : r.error
+    this.#touch()
+  }
+
+  #warn(now = Date.now()) {
+    const s = this.#secrets
+    if (!s) return
+    const { texts, warned } = planWarnings(s.plan ?? null, s.warned ?? {}, now)
+    if (JSON.stringify(warned) === JSON.stringify(s.warned ?? {})) return
+    s.warned = warned
+    this.#save()
+    for (const t of texts) this.#o.notify(t)
+  }
+
+  /** Личный кабинет, а если его нет, поддержка. */
+  get providerLink(): string | null {
+    return this.#secrets?.plan?.site ?? this.#secrets?.plan?.support ?? null
   }
 
   async #repair() {
@@ -131,35 +171,37 @@ export class Controller {
     if (!text) return { ok: false, error: kind === 'clipboard' ? 'Буфер обмена пуст' : 'Вставьте ссылку на подписку' }
     if (!/\s/.test(text) && (/^https?:\/\//i.test(text) || /^happ:/i.test(text))) return this.#importUrl(text)
     return this.#guardImport(async () => {
-      const name = await this.#load(text)
-      this.#keep({ url: null, name: name ?? 'Мои серверы', kind, body: text })
+      const { title } = await this.#load(text)
+      // Обновить список без ссылки нельзя, и остаток в нём быстро устареет.
+      this.#keep({ url: null, name: title ?? 'Мои серверы', kind, body: text, plan: null })
     })
   }
 
-  async #importUrl(text: string, register = false): Promise<Reply> {
+  async #importUrl(text: string, register = false, background = false): Promise<Reply> {
     return this.#guardImport(async () => {
       const inner = unwrapHappLink(text)
       if (/^happ:/i.test(text) && !inner) throw new ImportError(HAPP_MESSAGE, 'Попросите у провайдера обычную ссылку https:// на подписку.')
       const url = inner ?? text
       const device = register ? this.#o.device.create() : this.#o.device.known(url)
       try {
-        const { body, title, limitReached } = await downloadSubscription(url, { ca: trustedRoots(this.#o.test?.ca), device })
-        let name: string | null
+        const { body, title, limitReached, meta } = await downloadSubscription(url, { ca: trustedRoots(this.#o.test?.ca), device })
+        let read: { title: string | null; meta: PlanMeta }
         try {
-          name = await this.#load(body)
+          read = await this.#load(body)
         } catch (e) {
           if (e instanceof ImportError && limitReached) throw limitError()
           if (e instanceof ImportError && device) e.offerDevice = false
           throw e
         }
-        this.#keep({ url, name: name ?? title ?? new URL(url).hostname, kind: 'url', body })
+        this.#keep({ url, name: read.title ?? title ?? new URL(url).hostname, kind: 'url', body, plan: parsePlan({ ...meta, ...read.meta }) })
+        this.#warn()
       } catch (e) {
         this.#pendingUrl = e instanceof ImportError && e.offerDevice ? url : null
         throw e
       }
       if (device) this.#o.device.remember(url)
       this.#pendingUrl = null
-    })
+    }, background)
   }
 
   registerDevice(): Promise<Reply> {
@@ -168,21 +210,27 @@ export class Controller {
 
   async refresh(): Promise<Reply> {
     if (!this.#secrets?.url) return { ok: false, error: 'Серверы добавлены списком, обновить их нельзя' }
+    this.#triedAt = Date.now()
     const r = await this.#importUrl(this.#secrets.url)
     this.#sourceError = r.ok ? null : r.error
     this.#touch()
     return r
   }
 
-  async #guardImport(work: () => Promise<void>): Promise<Reply> {
+  async #guardImport(work: () => Promise<void>, background = false): Promise<Reply> {
     if (this.#sourceBusy) return { ok: false, error: 'Подписка уже загружается' }
     if (this.#search || this.#preparing) return { ok: false, error: 'Сначала остановите подбор сервера' }
     this.#sourceBusy = true
     this.#touch()
+    const before = new Map([...this.#entries.values()].map((e) => [e.id, e.fp]))
     try {
       await work()
       this.#sourceError = null
-      if (this.#session.connected) void this.#session.reload()
+      // Перезапуск ядра рвёт соединения, поэтому без нужды его не трогаем: только если сменились серверы, которые сейчас в деле.
+      const v = this.#session.view()
+      const used = [v.server, ...v.reserves].flatMap((x) => (x ? [x.id] : []))
+      const outdated = used.some((id) => !this.#entries.has(id) || (!background && this.#entries.get(id)!.fp !== before.get(id)))
+      if (this.#session.connected && outdated) void this.#session.reload()
       return { ok: true }
     } catch (e) {
       if (e instanceof ImportError) return { ok: false, error: e.message, ...(e.hint ? { hint: e.hint } : {}), ...(e.offerDevice ? { offerDevice: true } : {}) }
@@ -195,27 +243,45 @@ export class Controller {
   }
 
   /** Разбирает список. Прежние серверы меняет, только если новый прочитан. */
-  async #load(text: string): Promise<string | null> {
+  async #load(text: string): Promise<{ title: string | null; meta: PlanMeta }> {
     const parsed = parseSource(text, { allowLoopback: this.#o.testMode })
     const rejected = await findRejectedRoutes(this.#o.coreBinary, parsed.nodes)
     const accepted = parsed.nodes.filter((n) => !rejected.has(n.id))
     if (!accepted.length) throw new ImportError('В подписке нет серверов, которые можно использовать')
+    // Пока список загружался, мог начаться подбор. Менять серверы у него под руками нельзя.
+    if (this.#search || this.#preparing) throw new ImportError('Сначала остановите подбор сервера')
     const old = new Map([...this.#entries.values()].map((e) => [e.fp, e]))
+    const fresh = new Set(accepted.map((n) => fingerprintOf(n.outbound)))
+    // Сервер узнаём и с новой маскировкой, но только если спутать его не с кем.
+    const single = <T extends { outbound: ImportedNode['outbound'] }>(list: T[]) => {
+      const groups = new Map<string, T[]>()
+      for (const n of list) groups.set(kinOf(n.outbound), [...(groups.get(kinOf(n.outbound)) ?? []), n])
+      return new Map([...groups].flatMap(([k, g]) => (g.length === 1 ? [[k, g[0]!] as const] : [])))
+    }
+    const oldKin = single([...this.#entries.values()])
+    const newKin = single(accepted)
     const next = new Map<string, Entry>()
     accepted.forEach((n, order) => {
       const fp = fingerprintOf(n.outbound)
-      const id = old.get(fp)?.id ?? `n${++this.#counter}`
+      const kin = kinOf(n.outbound)
+      const same = old.get(fp) ?? (newKin.has(kin) ? oldKin.get(kin) : undefined)
+      if (same && same.fp !== fp && !fresh.has(same.fp) && this.#secrets) {
+        const known = this.#secrets.quality[same.fp]
+        if (known) this.#secrets.quality[fp] = known
+        if (this.#secrets.last === same.fp) this.#secrets.last = fp
+      }
+      const id = same?.id ?? `n${++this.#counter}`
       next.set(id, { ...n, id, order, fp, state: { id, name: n.name, status: 'idle', screening: null, series: null } })
     })
     this.#entries = next
     this.#summary = { total: parsed.total, skipped: parsed.skipped.length + rejected.size }
-    return parsed.title ?? null
+    return { title: parsed.title, meta: parsed.meta }
   }
 
-  #keep(s: Pick<Secrets, 'url' | 'name' | 'kind' | 'body'>) {
+  #keep(s: Pick<Secrets, 'url' | 'name' | 'kind' | 'body'> & { plan: Plan | null }) {
     const fps = new Set([...this.#entries.values()].map((e) => e.fp))
     const quality = Object.fromEntries(Object.entries(this.#secrets?.quality ?? {}).filter(([fp]) => fps.has(fp)))
-    this.#secrets = { ...s, updatedAt: Date.now(), quality, last: this.#secrets?.last ?? null }
+    this.#secrets = { ...s, updatedAt: Date.now(), quality, last: this.#secrets?.last ?? null, warned: this.#secrets?.url === s.url ? (this.#secrets?.warned ?? {}) : {} }
     this.#save()
   }
 
@@ -426,6 +492,7 @@ export class Controller {
     await Promise.all([this.#session.disconnect(), this.#search?.done.catch(() => {})])
     await this.#search?.core.stop()
     if (this.#timer) clearTimeout(this.#timer)
+    if (this.#clock) clearInterval(this.#clock)
   }
 
   killSync() {
@@ -471,6 +538,7 @@ export class Controller {
     const active = this.#search !== null
     const now = Date.now()
     let place = 0
+    const { site, support, ...plan } = s?.plan ?? { site: null, support: null }
     const servers = this.#ordered().map((e): ServerView => {
       const old = this.#quality(e)
       // Порядок строк во время проверки не меняем: щелчок по строке подключает, и она не должна убегать из-под курсора.
@@ -488,7 +556,7 @@ export class Controller {
     return structuredClone({
       version: this.#o.version,
       testMode: this.#o.testMode,
-      source: s && this.#entries.size ? { name: s.name, updatedAt: s.updatedAt, canRefresh: s.url !== null, ...this.#summary, busy: this.#sourceBusy, error: this.#sourceError, saved: this.#saved } : null,
+      source: s && this.#entries.size ? { name: s.name, updatedAt: s.updatedAt, canRefresh: s.url !== null, ...this.#summary, busy: this.#sourceBusy, error: this.#sourceError, saved: this.#saved, plan: s.plan ? (plan as PlanView) : null, link: site ? 'site' : support ? 'support' : null } : null,
       locked: this.#o.store.locked,
       servers,
       connection: this.#session.view(),
@@ -510,6 +578,7 @@ export class Controller {
       `Режим: ${s.prefs.mode}, автопереключение: ${s.prefs.autoSwitch}, российские сайты напрямую: ${s.prefs.russianDirect}`,
       `Состояние: ${c.phase}${c.error ? `, ошибка: ${c.error.text}` : ''}`,
       `Серверов: ${s.servers.length}, отвечают: ${s.servers.filter((x) => x.quality?.ok).length}, пропущено: ${s.source?.skipped ?? 0}`,
+      `Провайдер сообщил: остаток ${s.source?.plan?.used != null ? 'да' : 'нет'}, срок ${s.source?.plan?.expire != null ? 'да' : 'нет'}, обновление трафика ${s.source?.plan?.refill != null ? 'да' : 'нет'}`,
       `Проверок: ${c.pings.length}, без ответа: ${c.pings.length - ok.length}`,
       '',
       ...c.log.map((l) => `${time(l.at)} ${l.text.replace(/«[^»]*»/g, '«сервер»')}`),
