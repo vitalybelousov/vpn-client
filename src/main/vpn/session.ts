@@ -42,6 +42,8 @@ export interface SessionDeps {
   whoami: Endpoint
   upstreamDns?: string[]
   onChange(): void
+  /** Сервер подвёл во время работы, и его пришлось сменить: дело было в нём, а не в интернете. */
+  onFailure(id: string): void
   /** Важное событие, о котором стоит сообщить, даже если окно закрыто. */
   notify(text: string): void
 }
@@ -91,6 +93,8 @@ export class Session {
   #reserves: Candidate[] = []
   #watches = new Map<string, Watch>()
   #pings: Ping[] = []
+  /** С этого времени ответы говорят о нынешнем сервере: до него был другой сервер, другая сеть или обрыв. */
+  #judgeFrom = 0
   #exit: ConnectionView['exit'] = null
   #traffic: Traffic | null = null
   /** Сколько прошло через прежние запуски ядра: после перезапуска оно считает с нуля. */
@@ -447,6 +451,7 @@ export class Session {
     this.#active = active
     this.#reserves = reserves
     this.#reservesAt = 0
+    this.#judgeFrom = Date.now()
     this.#watches = new Map([active, ...reserves].map((c) => [c.id, new Watch(this.#core!.route(c.id), this.#d.endpoint, this.#run.signal)]))
     this.#d.onChange()
   }
@@ -527,6 +532,7 @@ export class Session {
             this.#note(this.#phase === 'offline' ? 'Интернет вернулся' : `«${this.#active!.name}» снова отвечает`, 'good')
             this.#set('on')
             this.#reservesAt = 0
+            this.#judgeFrom = Date.now()
           }
           if (this.#phase === 'on' && this.#shaky()) await this.#exclusive(() => this.#replaceShaky())
         } else {
@@ -540,7 +546,7 @@ export class Session {
 
   /** Сервер отвечает, но слишком часто теряет запросы. */
   #shaky() {
-    const last = this.#pings.slice(-20)
+    const last = this.#pings.filter((p) => p.t >= this.#judgeFrom).slice(-20)
     return last.length === 20 && last.filter((p) => p.shaky || p.ms === null).length >= 6
   }
 
@@ -565,6 +571,8 @@ export class Session {
       this.#watches.get(active.id)!.check(),
     ])
     if (this.#abort.signal.aborted || again.ms !== null) return
+    // Если упало само ядро, проверки не прошли из-за него.
+    if (!this.#core?.running) return
     this.#dead.set(active.id, Date.now())
     if (!reserve && !online) {
       if (this.#phase !== 'offline') {
@@ -590,7 +598,10 @@ export class Session {
     const rest = this.#spareAll(all)
     const found = await this.#pick(rest.length ? rest.slice(0, MAX_TRIED) : all.slice(0, MAX_TRIED), all).catch(() => null)
     if (this.#abort.signal.aborted) return
-    if (found) return this.#switched(found, `«${active.name}» не отвечает`)
+    if (found) {
+      if (found.id !== active.id) this.#d.onFailure(active.id)
+      return this.#switched(found, `«${active.name}» не отвечает`)
+    }
     await this.#launch(active, this.#spare(active, all))
     if (first) {
       this.#note('Интернет есть, но серверы не отвечают. Продолжаю искать', 'bad')
@@ -605,6 +616,7 @@ export class Session {
   async #switch(to: Candidate, why: string) {
     this.#set('switching')
     const from = this.#active!
+    this.#d.onFailure(from.id)
     const all = this.#d.candidates()
     // Прежний сервер остаётся в запасе последним: вдруг он оживёт раньше остальных.
     const reserves = this.#spare(to, [...this.#reserves.filter((c) => c.id !== to.id), ...all])

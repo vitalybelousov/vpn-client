@@ -1,5 +1,5 @@
 import os from 'node:os'
-import { computeMetrics, exclusionReason, screeningVerdict } from '../shared/metrics.ts'
+import { computeMetrics, exclusionReason, LOSS_MS, screeningVerdict, stabilityScore } from '../shared/metrics.ts'
 import { DEFAULT_SETTINGS, type Settings } from '../shared/types.ts'
 import { planWarnings, type PlanView } from '../shared/plan.ts'
 import { guarded, type AppChoice, type InstalledApp, type Route, type Split } from '../shared/split.ts'
@@ -54,7 +54,9 @@ const STALE_MS = 12 * 3600_000
 /** Как часто узнаём остаток и свежий список, пока приложение открыто. */
 const REFRESH_MS = 3600_000
 const TICK_MS = 60_000
-const ORDER = { final: 0, short: 1, scan: 2 } as const
+/** Столько сервер, подведший во время работы, стоит ниже остальных. */
+const FAILED_MS = 24 * 3600_000
+const ORDER = { final: 0, short: 1, scan: 3 } as const
 
 const PROTOCOL = { vless: 'VLESS', vmess: 'VMess', trojan: 'Trojan', shadowsocks: 'Shadowsocks', hysteria2: 'Hysteria2' } as const
 
@@ -99,6 +101,7 @@ export class Controller {
       whoami: ep(o.test?.whoamiUrl ?? WHOAMI_URL),
       ...(o.test?.upstreamDns ? { upstreamDns: o.test.upstreamDns } : {}),
       onChange: () => this.#touch(),
+      onFailure: (id) => this.#noteFailure(id),
       notify: o.notify,
     })
   }
@@ -285,6 +288,8 @@ export class Controller {
         const known = this.#secrets.quality[same.fp]
         if (known) this.#secrets.quality[fp] = known
         if (this.#secrets.last === same.fp) this.#secrets.last = fp
+        const failed = this.#secrets.failed?.[same.fp]
+        if (failed) this.#secrets.failed![fp] = failed
       }
       const id = same?.id ?? `n${++this.#counter}`
       next.set(id, { ...n, id, order, fp, state: { id, name: n.name, status: 'idle', screening: null, series: null } })
@@ -297,7 +302,8 @@ export class Controller {
   #keep(s: Pick<Secrets, 'url' | 'name' | 'kind' | 'body'> & { plan: Plan | null }) {
     const fps = new Set([...this.#entries.values()].map((e) => e.fp))
     const quality = Object.fromEntries(Object.entries(this.#secrets?.quality ?? {}).filter(([fp]) => fps.has(fp)))
-    this.#secrets = { ...s, updatedAt: Date.now(), quality, last: this.#secrets?.last ?? null, warned: this.#secrets?.url === s.url ? (this.#secrets?.warned ?? {}) : {} }
+    const failed = Object.fromEntries(Object.entries(this.#secrets?.failed ?? {}).filter(([fp, at]) => fps.has(fp) && Date.now() - at < FAILED_MS))
+    this.#secrets = { ...s, failed, updatedAt: Date.now(), quality, last: this.#secrets?.last ?? null, warned: this.#secrets?.url === s.url ? (this.#secrets?.warned ?? {}) : {} }
     this.#save()
   }
 
@@ -323,13 +329,29 @@ export class Controller {
 
   #quality = (e: Entry): Quality | null => this.#secrets?.quality[e.fp] ?? null
 
-  /** Лучшие впереди: минутный финал, короткий тест, быстрый отсев, непроверенные и в самом конце молчащие. */
+  #failed = (e: Entry) => Date.now() - (this.#secrets?.failed?.[e.fp] ?? 0) < FAILED_MS
+
+  /** Минутная проверка редких сбоев не видит, поэтому помним те, что случились в работе. */
+  #noteFailure(id: string) {
+    const e = this.#entries.get(id)
+    if (!e || !this.#secrets) return
+    this.#secrets.failed = { ...this.#secrets.failed, [e.fp]: Date.now() }
+    this.#save()
+    this.#touch()
+  }
+
+  /**
+   * Лучшие впереди: минутный финал, короткий тест, быстрый отсев, непроверенные и в самом конце молчащие.
+   * Недавно подведший стоит после всех, кто проверен не хуже его, но выше тех, о ком известно меньше.
+   */
   #ordered(): Entry[] {
     const rank = (e: Entry): [number, number] => {
       const x = this.#quality(e)
-      if (!x) return [3, 0]
-      if (!x.ok) return [4, 0]
-      return [ORDER[x.tier], x.score ?? x.median ?? Infinity]
+      if (!x) return [5, 0]
+      if (!x.ok) return [6, 0]
+      // Оценку считаем заново: сохранённую могла записать прежняя версия по другой формуле.
+      const score = stabilityScore(x) ?? (x.median ?? Infinity) + LOSS_MS * x.failurePct
+      return [this.#failed(e) ? (x.tier === 'scan' ? 4 : 2) : ORDER[x.tier], score]
     }
     return [...this.#entries.values()].sort((a, b) => {
       const [ga, sa] = rank(a)
@@ -642,7 +664,7 @@ export class Controller {
       const { score: _score, ...view } = quality ?? { score: null }
       return {
         id: e.id, name: e.name, protocol: `${PROTOCOL[e.protocol]}${e.security === 'Reality' ? ' Reality' : ''}`,
-        place: old?.ok ? ++place : null, quality: quality ? (view as ServerView['quality']) : null, testing: testing ? { progress } : null, stale: active && !live && old !== null,
+        place: old?.ok ? ++place : null, quality: quality ? (view as ServerView['quality']) : null, testing: testing ? { progress } : null, stale: active && !live && old !== null, failed: this.#failed(e),
       }
     })
     return structuredClone({

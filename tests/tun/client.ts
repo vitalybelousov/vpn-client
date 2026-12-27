@@ -120,7 +120,11 @@ try {
       const a = await connect(mode); await sleep(2500); await world('/kill?i=0'); const t = Date.now()
       await a.until(() => a.con().server?.name !== NL && a.con().phase === 'on'); console.log('   переключение за', ((Date.now() - t) / 1000).toFixed(1), 'с →', a.con().server!.name)
       const r = a.con().reserves.map((x) => x.id); assert.equal(new Set(r).size, r.length, 'запасные повторяются'); const seen = await see(); assert.ok(S.slice(1).includes(seen), seen); assert.ok(a.notes.some((n) => n.startsWith('Переключено на')))
-      await world('/start?i=0'); await sleep(4000); assert.notEqual(a.con().server!.name, NL, 'сам вернулся на прежний сервер'); await a.c.shutdown()
+      await world('/start?i=0'); await sleep(4000); assert.notEqual(a.con().server!.name, NL, 'сам вернулся на прежний сервер')
+      // Подбор снова находит его живым, но сутки он стоит после остальных. Это помнится и после перезапуска.
+      const last = (c: App['c']) => { const l = c.state().servers; assert.deepEqual(l.map((s) => s.failed), [false, false, false, true]); assert.equal(l[3]!.name, NL); assert.equal(l[3]!.quality?.tier, 'final') }
+      await a.c.search(); last(a.c); assert.notEqual(a.c.state().searchNote!.bestId, a.id(NL)); await a.c.shutdown()
+      const b = await app(a.dir); last(b.c); await b.c.shutdown()
     })
     await test(`${mode}: сервер завис молча`, async () => {
       const a = await connect(mode); await sleep(2500); await world('/silent?i=0'); const t = Date.now()
@@ -128,7 +132,7 @@ try {
     })
     await test(`${mode}: пропал и вернулся интернет, сервер прежний`, async () => {
       const a = await connect(mode); await sleep(1000); await world('/internet-off'); await a.until(() => a.con().phase === 'offline', 30_000); await sleep(3000); assert.equal(a.con().phase, 'offline')
-      await world('/internet-on'); await a.until(() => a.con().phase === 'on'); assert.equal(a.con().server!.name, NL); assert.equal(await see(), S[0]); await a.c.shutdown()
+      await world('/internet-on'); await a.until(() => a.con().phase === 'on'); assert.equal(a.con().server!.name, NL); assert.equal(await see(), S[0]); assert.ok(a.c.state().servers.every((s) => !s.failed), 'сбой интернета приписан серверу'); await a.c.shutdown()
     })
     await test(`${mode}: умерли все, потом ожил один`, async () => {
       const a = await connect(mode); for (let i = 0; i < 4; i++) await world(`/kill?i=${i}`)
@@ -150,13 +154,14 @@ try {
     const pid = Number((await n()).trim().split('\n')[0]); process.kill(pid, 'SIGKILL'); await a.until(() => a.con().log.some((l) => l.text.includes('ядро перезапущено'))); await sleep(500); assert.equal(await direct('site.test'), S[0]); await a.c.shutdown()
   })
   const root = (c: string) => execOut(`sudo -n /bin/sh -c "${c}"`)
+  const failed = (a: App) => a.c.state().servers.filter((x) => x.failed).map((x) => x.name)
   const TUN_CORE = 'tonnel-core run -config /var/run/[t]onnel'
   const has = (a: App, text: string) => a.con().log.some((l) => l.text.includes(text))
   await test('сбой: туннель пропал на миг, приложение это заметило и дождалось его', async () => {
     const a = await connect('tun')
     // Не даём ядру подняться, пока приложение не посмотрит на туннель: само оно смотрит раз в две секунды и может не застать перезапуск.
     await root(`chmod 000 /var/run/tonnel.*/tonnel-core; pkill -9 -f '${TUN_CORE}'`); await a.until(() => has(a, 'Туннель перезапускается')); await root('chmod 700 /var/run/tonnel.*/tonnel-core')
-    await a.until(() => a.con().phase === 'on'); assert.equal(await direct('site.test'), S[0]); await a.c.shutdown()
+    await a.until(() => a.con().phase === 'on'); assert.equal(await direct('site.test'), S[0]); assert.deepEqual(failed(a), []); await a.c.shutdown()
   })
   await test('сбой: туннель не вернулся, интернет открыт, подключиться можно снова', async () => {
     const a = await connect('tun'); await root(`chmod 000 /var/run/tonnel.*/tonnel-core; pkill -9 -f '${TUN_CORE}'`)
@@ -167,7 +172,7 @@ try {
   await test('сбой: ядро не запускается несколько раз подряд, потом VPN возвращается сам', async () => {
     const a = await connect('tun'); await root(`chmod 000 ${CORE}`)
     try { await execOut("pkill -9 -u tester -f 'tonnel-core run'"); await a.until(() => a.con().phase === 'lost'); await sleep(4000) } finally { await root(`chmod 755 ${CORE}`) }
-    await a.until(() => a.con().phase === 'on'); assert.equal(await direct('site.test'), S[0]); await a.c.shutdown()
+    await a.until(() => a.con().phase === 'on'); assert.equal(await direct('site.test'), S[0]); assert.deepEqual(failed(a), []); await a.c.shutdown()
   })
   await test('сбой: ядро не запускается, а человек отключается', async () => {
     const a = await connect('tun'); await root(`chmod 000 ${CORE}`)
@@ -176,7 +181,21 @@ try {
   })
   await test('сбой: новая сеть есть, а интернет в ней появился позже', async () => {
     const a = await connect('tun'); await world('/swap?from=en0&to=en7&gap=4')
-    try { await a.until(() => has(a, 'Сеть изменилась'), 25_000); await a.until(() => a.con().phase === 'on'); assert.equal(await direct('site.test'), S[0]); await a.c.shutdown() } finally { await world('/swap?from=en7&to=en0'); await sleep(600) }
+    try { await a.until(() => has(a, 'Сеть изменилась'), 25_000); await a.until(() => a.con().phase === 'on'); assert.equal(await direct('site.test'), S[0]); assert.deepEqual(failed(a), []); await a.c.shutdown() } finally { await world('/swap?from=en7&to=en0'); await sleep(600) }
+  })
+  await test('долго не было интернета: сервер не виноват и остаётся прежним', async () => {
+    const a = await connect('proxy'); await a.until(() => a.con().pings.length >= 12, 40_000); await world('/internet-off')
+    await a.until(() => a.con().pings.slice(-20).filter((p) => p.ms === null).length >= 8, 90_000); await world('/internet-on'); await a.until(() => a.con().phase === 'on'); await sleep(6000)
+    assert.equal(a.con().server!.name, NL); assert.deepEqual(failed(a), []); await a.c.shutdown()
+  })
+  await test('сервер теряет запросы: сменился один раз, и виноват только он', async () => {
+    const a = await connect('proxy'); await a.until(() => a.con().pings.length >= 14, 40_000)
+    for (let i = 0; i < 9 && a.con().server!.name === NL; i++) {
+      // Молчит ровно столько, чтобы проверка не дождалась ответа, а новое соединение уже прошло.
+      const n = a.con().pings.length; await a.until(() => a.con().pings.length > n || a.con().server!.name !== NL); await world('/silent?i=0'); await sleep(4000); await world('/internet-on')
+    }
+    await a.until(() => has(a, 'теряет запросы')); await sleep(6000)
+    assert.equal(a.con().log.filter((l) => l.text.includes('теряет запросы')).length, 1, JSON.stringify(a.con().log)); assert.deepEqual(failed(a), [NL]); await a.c.shutdown()
   })
   await test('пароль не ввели: ничего не изменилось', async () => {
     writeFileSync('/var/tmp/fakemac/osascript', 'cancel'); const a = await app(); await a.c.importText(info.links.join('\n')); await a.c.setPrefs({ mode: 'tun' }); await a.c.connect(a.id(NL))

@@ -37,6 +37,8 @@ export interface Secrets {
   /** Результаты проверок по отпечатку сервера. */
   quality: Record<string, Quality>
   last: string | null
+  /** Когда сервер в последний раз подвёл во время работы, по отпечатку. */
+  failed?: Record<string, number>
   /** Остаток и срок. Поля нет, если подписку сохранила версия, которая их не читала. */
   plan?: Plan | null
   warned?: Warned

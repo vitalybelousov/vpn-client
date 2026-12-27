@@ -3,6 +3,19 @@ import type { Metrics, NodeView, Probe, Series, Verdict } from './types.ts'
 export const SPIKE_OVER_MEDIAN_MS = 50
 export const MIN_SUCCESS_SHARE = 0.95
 
+/**
+ * Оценка сервера в миллисекундах, меньше — лучше: обычный отклик и штрафы за неровность.
+ * Стабильность важнее отклика, поэтому каждый штраф вдвое тяжелее самой задержки, а один процент потерь стоит 40 мс.
+ * Оценка никогда не ниже P95: на этом держится досрочный отсев в быстром поиске.
+ */
+export function stabilityScore(m: Pick<Metrics, 'median' | 'p95' | 'jitter' | 'failurePct'>): number | null {
+  if (m.median === null || m.p95 === null || m.jitter === null || m.failurePct === null) return null
+  return m.median + 2 * (m.p95 - m.median) + 4 * m.jitter + LOSS_MS * m.failurePct
+}
+
+/** Во сколько миллисекунд отклика обходится каждый процент потерянных ответов. */
+export const LOSS_MS = 40
+
 export function median(sorted: number[]): number | null {
   const n = sorted.length
   if (!n) return null
@@ -57,7 +70,7 @@ export function computeMetrics(probes: Probe[], planned: number, thresholdMs: nu
     failurePct,
     spikes: med === null ? 0 : ok.filter((v) => v > med + SPIKE_OVER_MEDIAN_MS).length,
     aboveThreshold: ok.filter((v) => v > thresholdMs).length,
-    score: p !== null && j !== null && failurePct !== null ? p + 2 * j + 20 * failurePct : null,
+    score: stabilityScore({ median: med, p95: p, jitter: j, failurePct }),
   }
 }
 
