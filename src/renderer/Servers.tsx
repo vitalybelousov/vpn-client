@@ -3,7 +3,7 @@ import { expireLine, plural, refillLine, trafficLeft, trafficLine } from '../sha
 import type { AppState, QualityView, ServerView, UpdateView } from '../shared/vpn.ts'
 import { Gear, Repeat, Search } from './icons.tsx'
 
-const STAGE = { preparing: 'Готовлю проверку', screening: 'Ищу живые серверы', short: 'Сравниваю быстрые', final: 'Лучшие проверяются минуту', paused: 'Жду сеть' } as const
+export const STAGE = { preparing: 'Готовлю проверку', screening: 'Ищу живые серверы', short: 'Сравниваю быстрые', final: 'Лучшие проверяются минуту', paused: 'Жду сеть' } as const
 
 const nf = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 0 })
 
@@ -17,7 +17,7 @@ export function ago(t: number): string {
 const eta = (ms: number) => (ms < 55_000 ? `ещё около ${Math.max(5, Math.round(ms / 5000) * 5)} с` : `ещё около ${Math.round(ms / 60_000)} мин`)
 
 /** Ровность от 1 до 4: насколько плохие ответы отстоят от обычного. */
-function steadiness(q: QualityView): { level: number; text: string } | null {
+export function steadiness(q: QualityView): { level: number; text: string } | null {
   if (q.p95 === null || q.median === null) return null
   const spread = q.p95 - q.median + (q.jitter ?? 0) + q.failurePct * 10
   return spread <= 12 ? { level: 4, text: 'ровно' } : spread <= 35 ? { level: 3, text: 'почти ровно' } : spread <= 90 ? { level: 2, text: 'скачет' } : { level: 1, text: 'сильно скачет' }
@@ -158,7 +158,7 @@ export function Update({ u, vpnOn, mode, onInstall, onDismiss }: { u: UpdateView
   )
 }
 
-const Bars = ({ level }: { level: number }) => (
+export const Bars = ({ level }: { level: number }) => (
   <svg className={`bars level-${level}`} width="18" height="12" viewBox="0 0 18 12" aria-hidden="true">
     {[0, 1, 2, 3].map((i) => <rect key={i} className={i < level ? 'on' : ''} x={i * 5} y={9 - i * 3} width="3" height={3 + i * 3} rx="1" />)}
   </svg>

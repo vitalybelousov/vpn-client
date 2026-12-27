@@ -9,4 +9,9 @@ contextBridge.exposeInMainWorld('tonnel', {
     ipcRenderer.on(CHANNEL('push'), f)
     return () => ipcRenderer.off(CHANNEL('push'), f)
   },
+  onPopup: (cb: (open: boolean) => void) => {
+    const f = (_e: unknown, open: boolean) => cb(open)
+    ipcRenderer.on(CHANNEL('popup'), f)
+    return () => ipcRenderer.off(CHANNEL('popup'), f)
+  },
 } satisfies Bridge)

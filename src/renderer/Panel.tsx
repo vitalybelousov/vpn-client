@@ -10,7 +10,7 @@ import { Portal } from './Portal.tsx'
 const country = new Intl.DisplayNames(['ru'], { type: 'region' })
 const clock = new Intl.DateTimeFormat('ru-RU', { hour: '2-digit', minute: '2-digit' })
 
-const TITLE: Record<ConnectionView['phase'], string> = {
+export const TITLE: Record<ConnectionView['phase'], string> = {
   off: 'VPN выключен', starting: 'Подключаюсь', on: 'Подключено', switching: 'Меняю сервер', offline: 'Нет интернета', searching: 'Ищу живой сервер', lost: 'Сервер не отвечает', stopping: 'Отключаюсь',
 }
 const MODES: [VpnMode, string, string][] = [
