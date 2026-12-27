@@ -130,6 +130,11 @@ export class Session {
     return this.#phase
   }
 
+  /** Порт общего входа, если он выбран: другим ядрам и проверкам его занимать нельзя. */
+  get mainPorts(): number[] {
+    return [this.#ports.http, this.#ports.link?.port].filter((p) => p !== undefined)
+  }
+
   get connected() {
     return this.#phase !== 'off' && this.#phase !== 'starting' && this.#phase !== 'stopping'
   }
@@ -437,7 +442,7 @@ export class Session {
     const routes = [active, ...reserves].map((c) => ({ id: c.id, outbound: bindOutbound(c.outbound, iface) }))
     routes.push({ id: DIRECT_ID, outbound: directOutbound(iface) }, { id: STATS_ID, outbound: statsOutbound() })
     for (let attempt = 0; ; attempt++) {
-      const core = new CoreProcess(this.#d.coreBinary, (entries) => buildTunnelConfig(entries, plan))
+      const core = new CoreProcess(this.#d.coreBinary, (entries) => buildTunnelConfig(entries, plan), this.mainPorts)
       try {
         await core.start(routes)
         this.#core = core

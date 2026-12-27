@@ -36,8 +36,12 @@ export function resetMac() {
 /** Защита программ нарочно переживает приложение, поэтому после оборвавшейся проверки её остатки убираем сами. */
 const sweep = () => sh("pkill -9 -f '/var/run/[t]onnel[.]'; rm -rf /var/run/tonn[e]l.*; true")
 
+/** Прерванный силой прогон оставляет свои серверы на тех же адресах, и они отвечают вместо новых. По адресам их и находим. */
+const evict = () => sh("ss -Hlntup 'src 198.51.100.0/24' | grep -o 'pid=[0-9]*' | cut -d= -f2 | sort -u | xargs -r kill -9; true")
+
 function network() {
   sweep()
+  evict()
   sh(`ip netns del client 2>/dev/null; ip link del w0 2>/dev/null; for a in ${[SITE, DNS, POISON, ...SERVERS].join(' ')}; do ip addr del $a/32 dev lo 2>/dev/null; done; true`)
   sh(`set -e; ip netns add client; ip link add w0 type veth peer name en0; ip link set en0 netns client; ip addr add 192.168.77.1/24 dev w0; ip link set w0 up
 for a in ${[SITE, DNS, POISON, ...SERVERS].join(' ')}; do ip addr add $a/32 dev lo; done

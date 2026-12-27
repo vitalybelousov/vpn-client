@@ -25,9 +25,11 @@ start_world() {
   chmod -R o+rX src tests scripts package.json dist vendor "$(readlink -f node_modules)" 2>/dev/null || true
   [ ! -d release/linux-unpacked ] || chmod -R o+rX release
   mkdir -p /tmp/shots; chmod 777 /tmp/shots
+  # Старый журнал тоже говорит «МИР ГОТОВ», поэтому сначала его убираем.
+  rm -f "$LOG"
   node tests/tun/world.ts > "$LOG" 2>&1 & WORLD=$!
   trap 'kill $WORLD 2>/dev/null; wait $WORLD 2>/dev/null || true' EXIT
-  for _ in $(seq 1 50); do grep -q 'МИР ГОТОВ' "$LOG" && return; kill -0 $WORLD 2>/dev/null || break; sleep 0.3; done
+  for _ in $(seq 1 50); do grep -qs 'МИР ГОТОВ' "$LOG" && return; kill -0 $WORLD 2>/dev/null || break; sleep 0.3; done
   echo 'Стенд не запустился:' >&2; cat "$LOG" >&2; exit 1
 }
 
