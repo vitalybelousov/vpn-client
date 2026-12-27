@@ -117,6 +117,14 @@ time { font-variant-numeric: tabular-nums; }
 .source { flex: 1; min-width: 0; }
 .source h2 { font-size: 15px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .source p { color: var(--dim); font-size: 12px; }
+.plan { display: flex; gap: 16px; align-items: center; padding: 0 16px 12px 20px; font-size: 13px; }
+.plan > div { flex: 1; min-width: 0; }
+.plan p span + span::before { content: '·'; margin: 0 6px; color: var(--dim); }
+.plan .warn { color: var(--warn); }
+.plan progress { display: block; width: 100%; margin: 5px 0 4px; }
+.plan progress.warn::-webkit-progress-value { background: var(--warn); }
+.plan .dim { font-size: 12px; }
+.plan button { flex: none; min-height: 26px; padding: 2px 10px; font-size: 12px; }
 .tools { display: flex; gap: 8px; padding: 0 16px 12px 20px; }
 .find { flex: 1; display: flex; align-items: center; gap: 8px; padding: 0 10px; border-radius: 8px; background: var(--raised); color: var(--dim); }
 .find:focus-within { outline: 2px solid #3f8cff; }

@@ -34,17 +34,3 @@ export function pingStats(pings: Ping[]): PingStats | null {
 }
 
 export const jitterWord = (ms: number) => (ms <= 10 ? 'ровно' : ms <= 30 ? 'почти ровно' : ms <= 60 ? 'скачет' : 'сильно скачет')
-
-const UNITS = ['Б', 'КБ', 'МБ', 'ГБ', 'ТБ']
-const whole = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 0 })
-const tenth = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 1 })
-
-export function bytes(n: number): string {
-  let i = 0
-  // Сравниваем с 999,5, чтобы не получить «1 000 МБ» или «1 024 МБ».
-  while (n >= 999.5 && i < UNITS.length - 1) {
-    n /= 1024
-    i++
-  }
-  return `${(i >= 2 && n < 9.95 ? tenth : whole).format(n)} ${UNITS[i]}`
-}

@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { bytes, jitterWord, pingStats } from '../../src/shared/live.ts'
+import { jitterWord, pingStats } from '../../src/shared/live.ts'
 import type { Ping } from '../../src/shared/vpn.ts'
 import { vpnTraffic } from '../../src/main/vpn/traffic.ts'
 
@@ -29,11 +29,6 @@ test('после смены сервера и за пределами трёх �
 
 test('слова о ровности', () => {
   expect([0, 10, 11, 30, 31, 60, 61].map(jitterWord)).toEqual(['ровно', 'ровно', 'почти ровно', 'почти ровно', 'скачет', 'скачет', 'сильно скачет'])
-})
-
-test('объём трафика пишется коротко и без «1 024 МБ»', () => {
-  const plain = (n: number) => bytes(n).replace(/\s/g, ' ')
-  expect([0, 512, 1023, 5000, 1.5 * 2 ** 20, 250.4 * 2 ** 20, 1023 * 2 ** 20, 1.26 * 2 ** 30, 3 * 2 ** 50].map(plain)).toEqual(['0 Б', '512 Б', '1 КБ', '5 КБ', '1,5 МБ', '250 МБ', '1 ГБ', '1,3 ГБ', '3 072 ТБ'])
 })
 
 test('трафик: прямые сайты вычитаются, проверки интернета самим приложением на счёт не влияют', () => {

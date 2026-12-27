@@ -200,5 +200,16 @@ function canonical(v: unknown): string {
   return JSON.stringify(v) ?? 'null'
 }
 
+/**
+ * Отпечаток без маскировочных полей Reality. Некоторые панели выбирают их случайно при каждой загрузке,
+ * и без этого один и тот же сервер каждый раз выглядел бы новым.
+ */
+export function kinOf(o: Outbound): string {
+  const copy = structuredClone(o) as { streamSettings?: { realitySettings?: Record<string, unknown> } }
+  const r = copy.streamSettings?.realitySettings
+  for (const k of ['serverName', 'shortId', 'spiderX']) if (r) delete r[k]
+  return fingerprintOf(copy as Outbound)
+}
+
 /** Отпечаток всех параметров подключения. Имя в него не входит. */
 export const fingerprintOf = (o: Outbound) => createHash('sha256').update(canonical(o)).digest('hex')

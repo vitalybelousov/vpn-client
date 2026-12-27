@@ -1,11 +1,11 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
+import { expireLine, plural, refillLine, trafficLeft, trafficLine } from '../shared/plan.ts'
 import type { AppState, QualityView, ServerView, UpdateView } from '../shared/vpn.ts'
 import { Gear, Repeat, Search } from './icons.tsx'
 
 const STAGE = { preparing: 'Готовлю проверку', screening: 'Ищу живые серверы', short: 'Сравниваю быстрые', final: 'Лучшие проверяются минуту', paused: 'Жду сеть' } as const
 
 const nf = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 0 })
-const plural = (n: number, a: string, b: string, c: string) => (n % 100 > 10 && n % 100 < 20 ? c : n % 10 === 1 ? a : n % 10 > 1 && n % 10 < 5 ? b : c)
 
 export function ago(t: number): string {
   const m = Math.round((Date.now() - t) / 60_000)
@@ -38,12 +38,13 @@ interface Props {
   onSearch(): void
   onStopSearch(): void
   onRefresh(): void
+  onProvider(): void
   onSettings(): void
   onUpdate(): void
   onDismissUpdate(): void
 }
 
-export function Servers({ state, onPick, onSearch, onStopSearch, onRefresh, onSettings, onUpdate, onDismissUpdate }: Props) {
+export function Servers({ state, onPick, onSearch, onStopSearch, onRefresh, onProvider, onSettings, onUpdate, onDismissUpdate }: Props) {
   const [query, setQuery] = useState('')
   const src = state.source!
   const busy = ['starting', 'switching', 'stopping'].includes(state.connection.phase)
@@ -66,6 +67,7 @@ export function Servers({ state, onPick, onSearch, onStopSearch, onRefresh, onSe
         <button className="icon" onClick={onSettings} aria-label="Настройки" title="Настройки"><Gear /></button>
       </header>
 
+      <Plan src={src} onProvider={onProvider} />
       {state.update && <Update u={state.update} vpnOn={state.connection.phase !== 'off'} mode={state.prefs.mode} onInstall={onUpdate} onDismiss={onDismissUpdate} />}
       {src.error && <p className="note bad">Подписка не обновилась: {src.error}. Работаю со старым списком.</p>}
       {!src.saved && <p className="note bad">macOS не дала сохранить подписку. После закрытия приложения её придётся добавить снова.</p>}
@@ -91,6 +93,30 @@ export function Servers({ state, onPick, onSearch, onStopSearch, onRefresh, onSe
         </ul>
       ) : <p className="empty">По запросу «{query.trim()}» ничего не найдено</p>}
     </section>
+  )
+}
+
+/** Остаток и срок от провайдера. Чего он не прислал, того и не показываем. */
+function Plan({ src, onProvider }: { src: NonNullable<AppState['source']>; onProvider(): void }) {
+  const [now, setNow] = useState(Date.now())
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 60_000)
+    return () => clearInterval(t)
+  }, [])
+  const p = src.plan
+  const lines = p ? [trafficLine(p), expireLine(p, now)].filter((x) => x !== null) : []
+  const refill = p && refillLine(p, now)
+  if (!lines.length && !refill && !src.link) return null
+  const left = p && trafficLeft(p)
+  return (
+    <div className="plan">
+      <div>
+        {lines.length > 0 && <p>{lines.map((x, i) => <span key={x.text} className={x.warn ? 'warn' : ''}>{i ? x.text : x.text[0]!.toUpperCase() + x.text.slice(1)}</span>)}</p>}
+        {left !== null && <progress className={trafficLine(p!)!.warn ? 'warn' : ''} max={1} value={1 - left / p!.total!} aria-label="Потрачено трафика" />}
+        {refill && <p className="dim">{refill}</p>}
+      </div>
+      {src.link && <button onClick={onProvider} title="Откроется в браузере">{src.link === 'site' ? 'Сайт провайдера' : 'Поддержка'}</button>}
+    </div>
   )
 }
 

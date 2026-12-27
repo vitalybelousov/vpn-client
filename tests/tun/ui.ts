@@ -16,7 +16,7 @@ const app = process.argv[2]!, args = process.argv.slice(3)
 const shots = '/tmp/shots'
 mkdirSync(shots, { recursive: true })
 const mac = () => JSON.parse(readFileSync('/var/tmp/fakemac/state.json', 'utf8'))
-const curl = () => new Promise<string>((r) => { const p = mac().services[0].proxy.secureweb; execFile('curl', ['-sk', '--http1.1', '-m', '6', ...(p.on ? ['-x', `http://127.0.0.1:${p.port}`] : []), 'https://site.test/'], (_e, o) => r(o)) })
+const curl = (p = '/') => new Promise<string>((r) => { const x = mac().services[0].proxy.secureweb; execFile('curl', ['-sk', '--http1.1', '-m', '6', ...(x.on ? ['-x', `http://127.0.0.1:${x.port}`] : []), `https://site.test${p}`], { maxBuffer: 1 << 26 }, (_e, o) => r(o)) })
 // Игрушечное приложение, которое обновится вместо настоящего.
 const lab = mkdtempSync(path.join(os.tmpdir(), 'обн '))
 const target = path.join(lab, 'Программы', 'Tonnel.app'), box = path.join(lab, 'Tonnel'), profile = path.join(lab, 'проф')
@@ -37,10 +37,14 @@ const step = (t: string) => console.log(`✓ ${t}`)
 try {
   await page.waitForSelector('.welcome'); await shot('c0-welcome')
   await page.fill('#source', 'happ://crypt5/AbCdEf'); await page.click('text=Добавить'); await page.waitForSelector('[role=alert]'); await shot('c1-error')
-  await page.fill('#source', 'https://sub.test/sub'); await page.keyboard.press('Enter'); await page.waitForSelector('.row'); assert.equal(await page.locator('.row').count(), 4); await shot('c2-off'); step('подписка добавлена')
+  await page.fill('#source', 'https://sub.test/sub'); await page.keyboard.press('Enter'); await page.waitForSelector('.row'); assert.equal(await page.locator('.row').count(), 4); await has('.plan', 'ещё 18 дней'); assert.match((await page.innerText('.plan')).replace(/\s/g, ' '), /Осталось 62 ГБ из 100 ГБ.*Трафик обновится.*Сайт провайдера/); await shot('c2-off'); step('подписка добавлена, остаток и срок видны')
   // Раньше до самого конца подбора у всех строк стояло «не проверен».
   await page.click('text=Найти лучший'); await has('.progress', 'минуту', 60_000); await page.waitForTimeout(800); assert.equal(await page.locator('.row', { hasText: 'не проверен' }).count(), 0); assert.equal(await page.locator('.row .ms small').count(), 4); await shot('c4-live'); await page.click('text=Остановить'); await page.waitForSelector('.progress', { state: 'detached' }); assert.equal(await page.locator('.row .ms small').count(), 4); step('результаты видны прямо во время проверки и остаются после остановки')
-  await page.click('.main'); await has('.status', 'Подключено'); await has('.live', 'Нидерланды'); await curl(); await page.waitForTimeout(12_000); assert.match(await page.innerText('.live dl'), /средний \d+, макс\. \d+ мс[\s\S]*\d+ мс (почти )?(ровно|скачет)[\s\S]*↓ \d/); await shot('c3-on'); await fits(); await shot('c3-on-dark', true); assert.match(await curl(), /^198\.51\.100\.2/); step('подключение одной кнопкой')
+  await page.click('.main'); await has('.status', 'Подключено'); await has('.live', 'Нидерланды'); await curl('/big'); await page.waitForTimeout(12_000); assert.match(await page.innerText('.live dl'), /средний \d+, макс\. \d+ мс[\s\S]*\d+ мс (почти )?(ровно|скачет)[\s\S]*↓ 20\sМБ/); await shot('c3-on'); await fits(); await shot('c3-on-dark', true); assert.match(await curl(), /^198\.51\.100\.2/); step('подключение одной кнопкой')
+  // Обновление подписки не должно рвать открытые соединения: пока серверы те же, ядро остаётся тем же.
+  const cores = () => new Promise<string>((r) => execFile('pgrep', ['-f', 'tonnel-core run'], (_e, o) => r(o)))
+  const before = await cores(); assert.ok(before)
+  await world('/plan?used=93&days=6'); await page.click('[aria-label="Обновить подписку"]'); await has('.plan', 'ещё 6 дней'); await page.waitForTimeout(1500); assert.equal(await cores(), before); assert.equal(await page.locator('.plan span.warn').count(), 2); await shot('c3-plan-low'); await shot('c3-plan-low-dark', true); step('подписка обновлена при включённом VPN, подключение не прервалось')
   await page.click('text=Найти лучший');
   await has('.progress', 'минуту', 60_000); assert.equal(await page.locator('.row .ms small').count(), 4); await page.waitForTimeout(1500); await shot('c4-search'); await page.waitForSelector('.note.good', { timeout: 60_000 }); await shot('c5-found'); assert.equal(await page.locator('.bars').count(), 4, (await page.locator('.row').evaluateAll((l) => l.map((x) => (x as HTMLElement).innerText + ' | ' + (x as HTMLElement).title))).join('\n')); step('подбор не прервал подключение')
   const other = page.locator('.row:not(.active)').last(); const name = await other.locator('.name').innerText(); await other.click(); await has('.status', name); assert.match(await page.locator('.row.active').innerText(), /Включён/); step(`смена сервера щелчком: ${name}`)

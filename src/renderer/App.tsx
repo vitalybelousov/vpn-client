@@ -42,7 +42,7 @@ export function App() {
     <div className="app">
       {badge}
       <Panel state={state} onConnect={(force) => void act(api.connect(null, force))} onDisconnect={() => void act(state.search?.kind === 'scan' ? api.stopSearch() : api.disconnect())} onMode={(mode) => void act(api.setPrefs({ mode }))} onLog={() => setDialog('log')} />
-      <Servers state={state} onPick={(id) => void act(api.connect(id))} onSearch={() => void act(api.search())} onStopSearch={() => void act(api.stopSearch())} onRefresh={() => void act(api.refresh(), 'Подписка обновлена')} onSettings={() => setDialog('settings')} onUpdate={() => void api.installUpdate()} onDismissUpdate={() => void act(api.dismissUpdate())} />
+      <Servers state={state} onPick={(id) => void act(api.connect(id))} onSearch={() => void act(api.search())} onStopSearch={() => void act(api.stopSearch())} onRefresh={() => void act(api.refresh(), 'Подписка обновлена')} onProvider={() => void act(api.openProvider())} onSettings={() => setDialog('settings')} onUpdate={() => void api.installUpdate()} onDismissUpdate={() => void act(api.dismissUpdate())} />
       {dialog === 'settings' && (
         <Dialog title="Настройки" onClose={() => setDialog(null)}>
           <Toggle on={state.prefs.autoSwitch} onChange={(autoSwitch) => void act(api.setPrefs({ autoSwitch }))} title="Менять сервер, если он пропал" text="Приложение проверяет сервер каждые две секунды. Если он молчит, переключается на запасной сам. Обратно не возвращается, чтобы не рвать соединения второй раз." />
