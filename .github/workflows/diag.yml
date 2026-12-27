@@ -1,0 +1,38 @@
+# Временная диагностика стенда, удаляется до слияния.
+name: Диагностика
+on:
+  push:
+    branches: [claude/project-thread-89nnto]
+permissions:
+  contents: read
+jobs:
+  diag:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 22 }
+      - run: npm ci
+      - run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo mount -o remount,exec /run
+          sudo env "PATH=$PATH" scripts/lab.sh setup > /tmp/setup.log 2>&1
+          uname -r; ip -V; sudo sysctl -a 2>/dev/null | grep -E 'rp_filter|ip_forward|tcp_tw|port_range|disable_ipv6' | grep -E 'all|default|ipv4.ip|tcp_tw'; sudo iptables -S | head -20
+          cat > /tmp/mon.sh <<'M'
+          while :; do
+            echo "=== $(date +%T.%N | cut -c1-12)"
+            ip netns exec client sh -c 'ip -br addr | grep -v ^lo; ip route; ip rule | grep -v "main\|default\|local"; grep nameserver /etc/netns/client/resolv.conf; ss -tnpH | cut -c1-150 | head -20'
+            ps -eo pid,ppid,user,etimes,args | grep -E 'tonnel-core run|osascript|sleep 60|xray|tonnel' | grep -v grep | cut -c1-140
+            for l in /run/tonnel.*/log; do [ -e "$l" ] && { echo "log $l"; tail -n 6 "$l"; }; done
+            sleep 1
+          done
+          M
+          sudo bash /tmp/mon.sh > /tmp/mon.log 2>&1 &
+          for t in "отмена, пока" "выбранный сервер"; do
+            echo "##### $t $(date +%T)"
+            sudo env "PATH=$PATH" scripts/lab.sh suite "$t" 2>&1 | cut -c1-300 | head -8
+            echo "конец $(date +%T)"
+          done
+          sudo cat /tmp/mon.log | head -700
