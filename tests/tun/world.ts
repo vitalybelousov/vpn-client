@@ -201,7 +201,7 @@ async function main() {
     else if (u.pathname === '/swap') {
       // Ответ уходит раньше, чем пропадёт связь.
       const [from, to] = [u.searchParams.get('from'), u.searchParams.get('to')]
-      setTimeout(() => sh(`ip netns exec client sh -ec 'ip link set ${from} down; ip link set ${from} name ${to}; ip link set ${to} up; ip addr replace ${ME}/24 dev ${to}; ip route replace default via 192.168.77.1 dev ${to} metric 100'`), 150)
+      setTimeout(() => sh(`ip netns exec client sh -ec 'ip link set ${from} down; ip link set ${from} name ${to}; ip link set ${to} up; ip addr replace ${ME}/24 dev ${to}; sleep ${Number(u.searchParams.get('gap') ?? 0)}; ip route replace default via 192.168.77.1 dev ${to} metric 100'`), 150)
     }
     res.end(JSON.stringify(out))
   }).listen(9999, '192.168.77.1', () => console.log('МИР ГОТОВ'))
