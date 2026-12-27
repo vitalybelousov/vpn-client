@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        set: ['tun: умерли|tun: пропал|tun: ручная|tun: приложение|выбранный сервер', 'tun:|выбранный сервер']
+        set: ['отмена|выбранный сервер', 'tun: приложение|отмена|выбранный сервер', 'ядро убито|пароль|отмена|не дала|обычный|подмен|другой VPN|выбранный сервер', 'tun:|отмена|выбранный сервер']
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
@@ -30,10 +30,10 @@ jobs:
             ip netns exec client sh -c 'ip -br addr | grep -v ^lo; ip route; ip rule | grep -v "main\|default\|local"; grep nameserver /etc/netns/client/resolv.conf; ss -tnpH | cut -c1-150 | head -20'
             ps -eo pid,ppid,user,etimes,args | grep -E 'tonnel-core run|osascript|sleep 60|xray|tonnel' | grep -v grep | cut -c1-140
             for l in /run/tonnel.*/log; do [ -e "$l" ] && { echo "log $l"; tail -n 6 "$l"; }; done
-            sleep 1
+            sleep 0.4
           done
           M
           sudo bash /tmp/mon.sh > /tmp/mon.log 2>&1 &
           sudo env "PATH=$PATH" scripts/lab.sh suite "${{ matrix.set }}" 2>&1 | while IFS= read -r l; do echo "$(date +%T) $l" | cut -c1-250; done | grep -E '✓|✗|text|за '
           sudo df -h /run; sudo ls -la /run | grep tonnel || true; free -m
-          echo "MON"; sudo tail -n 1800 /tmp/mon.log
+          echo "MON"; sudo tail -n 4000 /tmp/mon.log
