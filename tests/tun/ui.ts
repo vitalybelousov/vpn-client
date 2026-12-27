@@ -31,8 +31,8 @@ page.on('pageerror', (e) => errors.push(e.message))
 page.on('console', (m) => m.type() === 'error' && errors.push(m.text()))
 const shot = async (n: string, dark = false) => { await page.emulateMedia({ colorScheme: dark ? 'dark' : 'light' }); await page.waitForTimeout(150); await page.screenshot({ path: path.join(shots, `${n}.png`) }) }
 const has = (sel: string, text: string, timeout = 30_000) => page.waitForFunction(([s, t]) => document.querySelector(s!)?.textContent?.includes(t!), [sel, text], { timeout })
-/** Строкам о подключении хватает места без прокрутки. */
-const fits = async () => assert.equal(await page.evaluate(() => { const l = document.querySelector('.live')!; return l.scrollHeight - l.clientHeight }), 0, 'строки о подключении не помещаются')
+/** Строкам о подключении хватает места: ничего не обрезано и не прокручивается. */
+const fits = async () => assert.equal(await page.evaluate(() => { return Math.max(...['.panel', '.live'].map((s) => { const l = document.querySelector(s)!; return l.scrollHeight - l.clientHeight })) }), 0, 'строки о подключении не помещаются')
 const step = (t: string) => console.log(`✓ ${t}`)
 try {
   await page.waitForSelector('.welcome'); await shot('c0-welcome')
@@ -40,7 +40,7 @@ try {
   await page.fill('#source', 'https://sub.test/sub'); await page.keyboard.press('Enter'); await page.waitForSelector('.row'); assert.equal(await page.locator('.row').count(), 4); await has('.plan', 'ещё 18 дней'); assert.match((await page.innerText('.plan')).replace(/\s/g, ' '), /Осталось 62 ГБ из 100 ГБ.*Трафик обновится.*Сайт провайдера/); await shot('c2-off'); step('подписка добавлена, остаток и срок видны')
   // Раньше до самого конца подбора у всех строк стояло «не проверен».
   await page.click('text=Найти лучший'); await has('.progress', 'минуту', 60_000); await page.waitForTimeout(800); assert.equal(await page.locator('.row', { hasText: 'не проверен' }).count(), 0); assert.equal(await page.locator('.row .ms small').count(), 4); await shot('c4-live'); await page.click('text=Остановить'); await page.waitForSelector('.progress', { state: 'detached' }); assert.equal(await page.locator('.row .ms small').count(), 4); step('результаты видны прямо во время проверки и остаются после остановки')
-  await page.click('.main'); await has('.status', 'Подключено'); await has('.live', 'Нидерланды'); await curl('/big'); await page.waitForTimeout(12_000); assert.match(await page.innerText('.live dl'), /средний \d+, макс\. \d+ мс[\s\S]*\d+ мс (почти )?(ровно|скачет)[\s\S]*↓ 20\sМБ/); await shot('c3-on'); await fits(); await shot('c3-on-dark', true); assert.match(await curl(), /^198\.51\.100\.2/); step('подключение одной кнопкой')
+  await page.click('.main'); await has('.status', 'Подключено'); await has('.live', 'Нидерланды'); await curl('/big'); await page.waitForTimeout(12_000); assert.match(await page.innerText('.live dl'), /средний \d+, макс\. \d+ мс[\s\S]*\d+ мс (почти )?(ровно|скачет)[\s\S]*↓ 20\sМБ/); await shot('c3-on'); await fits(); await shot('c3-on-dark', true); await page.setViewportSize({ width: 860, height: 600 }); await shot('c3-on-small'); await fits(); await page.setViewportSize({ width: 960, height: 680 }); assert.match(await curl(), /^198\.51\.100\.2/); step('подключение одной кнопкой')
   // Обновление подписки не должно рвать открытые соединения: пока серверы те же, ядро остаётся тем же.
   const cores = () => new Promise<string>((r) => execFile('pgrep', ['-f', 'tonnel-core run'], (_e, o) => r(o)))
   const before = await cores(); assert.ok(before)
