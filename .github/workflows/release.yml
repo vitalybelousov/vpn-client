@@ -1,0 +1,119 @@
+# Выпуск обновления. Порядок описан в CLAUDE.md, раздел «Выпуск».
+#
+# Запрос на слияние: сборка, проверки и репетиция с одноразовым ключом. Настоящего ключа здесь нет.
+# Слияние в main с новой версией в updates/release.json: то же самое, потом подпись и публикация.
+name: Выпуск
+
+on:
+  pull_request:
+    paths:
+      - updates/release.json
+      - .github/workflows/release.yml
+      - scripts/**
+      - src/main/update/**
+      - electron-builder.yml
+      - core-manifest.json
+      - package-lock.json
+  push:
+    branches: [main]
+    paths: [updates/release.json]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  # Начатую публикацию не обрываем.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: Сборка и репетиция обновления
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 22 }
+      - name: Готов ли выпуск
+        id: plan
+        run: node scripts/release-plan.mjs ${{ github.event_name == 'push' && '--release' || '' }}
+      - name: rcodesign и xorriso
+        run: |
+          curl -sSfL --retry 3 -o "$RUNNER_TEMP/rcodesign.tgz" https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F0.29.0/apple-codesign-0.29.0-x86_64-unknown-linux-musl.tar.gz
+          echo "dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002  $RUNNER_TEMP/rcodesign.tgz" | sha256sum -c
+          mkdir "$RUNNER_TEMP/bin"
+          tar xzf "$RUNNER_TEMP/rcodesign.tgz" -C "$RUNNER_TEMP/bin" --strip-components=1
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xorriso
+      - run: npm ci
+      - run: npm run core
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run dist:mac
+      - name: Репетиция с одноразовым ключом
+        run: |
+          node scripts/make-update.mjs --trial
+          node scripts/check-update.mjs release/trial.tonnelupdate "$(cat release/trial.pub)"
+      # tar сохраняет права и ссылки внутри приложения, сам артефакт их теряет.
+      - run: tar cf app.tar release/mac-arm64/Tonnel.app
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: app, path: app.tar, retention-days: 7, if-no-files-found: error }
+
+  lab:
+    name: Стенд, ${{ matrix.part == 'suite' && 'подключение' || 'окно' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [suite, ui]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 22 }
+      - run: npm ci
+      - name: Подготовка стенда
+        run: |
+          # Ubuntu 24.04 не даёт окну Electron изолировать себя без этого разрешения.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo env "PATH=$PATH" scripts/lab.sh setup
+      - run: sudo env "PATH=$PATH" scripts/lab.sh ${{ matrix.part }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && matrix.part == 'ui' }}
+        with: { name: shots, path: /tmp/shots, retention-days: 7 }
+
+  publish:
+    name: Подпись и публикация
+    needs: [build, lab]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # Ключ лежит в этом окружении, и оно открыто только для main.
+    environment: release
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      # Здесь намеренно нет npm ci: рядом с ключом работает только код из репозитория.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 22 }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: app }
+      - run: tar xf app.tar
+      - name: Подпись
+        env:
+          KEY: ${{ secrets.TONNEL_UPDATE_KEY }}
+        # Ключ передаётся через канал и на диск не попадает.
+        run: TONNEL_UPDATE_KEY=<(printf '%s\n' "$KEY") node scripts/make-update.mjs
+      - name: Обновление прежней версии совпадает с полной сборкой
+        run: node scripts/check-update.mjs "release/Tonnel-$VERSION.tonnelupdate"
+      - name: Публикация
+        run: scripts/publish-update.sh "$VERSION"
