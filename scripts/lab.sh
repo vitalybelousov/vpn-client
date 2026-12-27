@@ -31,6 +31,12 @@ start_world() {
   echo 'Стенд не запустился:' >&2; cat "$LOG" >&2; exit 1
 }
 
+# Сторож переживает приложение и может вернуть настройки уже после его выхода. Следующая проверка ждёт, пока он закончит.
+wait_guards() {
+  for _ in $(seq 1 75); do pgrep -u tester -f '/session/restore\.sh' > /dev/null || return 0; sleep 0.2; done
+  echo 'Сторож не закончил работу за 15 секунд' >&2; return 1
+}
+
 case "${1:-}" in
   setup)
     apt-get update -qq || true
@@ -52,6 +58,7 @@ case "${1:-}" in
     count=0
     while IFS= read -r name; do
       in_client node tests/tun/client.ts --one "$name" < /dev/null
+      wait_guards
       count=$((count + 1))
     done <<< "$names"
     printf '\nПройдено: %s\n' "$count"
