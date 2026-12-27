@@ -1,0 +1,518 @@
+import os from 'node:os'
+import { computeMetrics, exclusionReason, screeningVerdict } from '../shared/metrics.ts'
+import { DEFAULT_SETTINGS, type Settings } from '../shared/types.ts'
+import type { AppState, Reply, SearchView, ServerView, UpdateView } from '../shared/vpn.ts'
+import { buildCoreConfig, CoreProcess, CoreStartError, findRejectedRoutes } from './core/coreProcess.ts'
+import { Runner, type NodeState } from './engine/runner.ts'
+import type { DeviceRegistry } from './import/device.ts'
+import { downloadSubscription, limitError, trustedRoots } from './import/download.ts'
+import { fingerprintOf } from './import/node.ts'
+import { HAPP_MESSAGE, ImportError, parseSource, unwrapHappLink, type ImportedNode } from './import/parse.ts'
+import type { Guard } from './mac/guard.ts'
+import { servicesWithTunnelDns } from './mac/network.ts'
+import { q, run } from './mac/shell.ts'
+import { runAsAdmin } from './mac/tun.ts'
+import { HttpRoute } from './probe/httpRoute.ts'
+import { parseEndpoint, type Endpoint } from './probe/tunnel.ts'
+import type { Prefs, Quality, Secrets, Store } from './store.ts'
+import { bindOutbound } from './vpn/config.ts'
+import { Session, type Candidate } from './vpn/session.ts'
+
+type Entry = ImportedNode & { fp: string; state: NodeState }
+
+export interface ControllerOptions {
+  coreBinary: string
+  coreSha256: string | null
+  version: string
+  testMode: boolean
+  store: Store
+  guard: Guard
+  device: DeviceRegistry
+  updater?: { view(): UpdateView | null }
+  /** Подмены для локального стенда. */
+  test?: { ca: string[]; probeUrl: string; internetUrl: string; whoamiUrl: string; upstreamDns?: string[]; finalMs?: number; timing?: Partial<Settings> }
+  onState(s: AppState): void
+  notify(text: string): void
+}
+
+const PROBE_URL = 'https://www.gstatic.com/generate_204'
+const WHOAMI_URL = 'https://www.cloudflare.com/cdn-cgi/trace'
+/** Публичные DNS-серверы трёх разных компаний. Нужны, только когда замолчали все серверы VPN. */
+const INTERNET_URLS = ['https://77.88.8.8/', 'https://1.1.1.1/', 'https://8.8.8.8/']
+const STALE_MS = 12 * 3600_000
+const ORDER = { final: 0, short: 1, scan: 2 } as const
+
+const PROTOCOL = { vless: 'VLESS', vmess: 'VMess', trojan: 'Trojan', shadowsocks: 'Shadowsocks', hysteria2: 'Hysteria2' } as const
+
+export class Controller {
+  #o: ControllerOptions
+  #entries = new Map<string, Entry>()
+  #secrets: Secrets | null = null
+  #prefs: Prefs
+  #session: Session
+  #summary = { total: 0, skipped: 0 }
+  #saved = true
+  #sourceBusy = false
+  #sourceError: string | null = null
+  #pendingUrl: string | null = null
+  #runner: Runner | null = null
+  #search: { kind: 'scan' | 'quick'; core: CoreProcess; done: Promise<void> } | null = null
+  #preparing: 'scan' | 'quick' | null = null
+  #searchNote: AppState['searchNote'] = null
+  #cancelSearch = false
+  #counter = 0
+  #timer: NodeJS.Timeout | null = null
+  #endpoint: Endpoint
+
+  constructor(o: ControllerOptions) {
+    this.#o = o
+    this.#prefs = o.store.loadPrefs()
+    const ep = (url: string) => Object.assign(parseEndpoint(url, 'https'), { ca: trustedRoots(o.test?.ca) })
+    this.#endpoint = ep(o.test?.probeUrl ?? PROBE_URL)
+    this.#session = new Session({
+      coreBinary: o.coreBinary,
+      coreSha256: o.coreSha256,
+      guard: o.guard,
+      candidates: () => this.#ordered().map((e): Candidate => ({ id: e.id, name: e.name, outbound: e.outbound })),
+      settings: () => this.#prefs,
+      endpoint: this.#endpoint,
+      internet: o.test ? [ep(o.test.internetUrl)] : INTERNET_URLS.map(ep),
+      whoami: ep(o.test?.whoamiUrl ?? WHOAMI_URL),
+      ...(o.test?.upstreamDns ? { upstreamDns: o.test.upstreamDns } : {}),
+      onChange: () => this.#touch(),
+      notify: o.notify,
+    })
+  }
+
+  get session() {
+    return this.#session
+  }
+
+  get prefs() {
+    return this.#prefs
+  }
+
+  // ───────────── запуск ─────────────
+
+  /** Чинит следы аварии и открывает сохранённую подписку. */
+  async start(): Promise<void> {
+    await this.#repair()
+    const s = this.#o.store.load()
+    if (s) {
+      this.#secrets = s
+      try {
+        await this.#load(s.body)
+      } catch {
+        this.#secrets = null
+      }
+    }
+    this.#touch()
+    // Ключи у провайдеров меняются. Старый список остаётся, пока новый не загрузится целиком.
+    if (this.#secrets?.url && Date.now() - this.#secrets.updatedAt > STALE_MS) void this.refresh()
+  }
+
+  async #repair() {
+    if (this.#o.guard.dirty) await this.#o.guard.disarm()
+    try {
+      const left = await servicesWithTunnelDns()
+      if (!left.length) return
+      const script = left.map((s) => ['/usr/sbin/networksetup', '-setdnsservers', s, 'Empty'].map(q).join(' ')).join('\n')
+      await run('/bin/sh', ['-c', script])
+      if ((await servicesWithTunnelDns()).length) await runAsAdmin(script, undefined, 'Прошлый сеанс оборвался. Чтобы вернуть обычный DNS, macOS просит пароль администратора.')
+    } catch {
+      // Второй адрес в списке DNS рабочий, поэтому сайты открываются и без починки.
+    }
+  }
+
+  // ───────────── подписка ─────────────
+
+  async importText(raw: string, kind: 'text' | 'clipboard' = 'text'): Promise<Reply> {
+    const text = raw.trim()
+    if (!text) return { ok: false, error: kind === 'clipboard' ? 'Буфер обмена пуст' : 'Вставьте ссылку на подписку' }
+    if (!/\s/.test(text) && (/^https?:\/\//i.test(text) || /^happ:/i.test(text))) return this.#importUrl(text)
+    return this.#guardImport(async () => {
+      const name = await this.#load(text)
+      this.#keep({ url: null, name: name ?? 'Мои серверы', kind, body: text })
+    })
+  }
+
+  async #importUrl(text: string, register = false): Promise<Reply> {
+    return this.#guardImport(async () => {
+      const inner = unwrapHappLink(text)
+      if (/^happ:/i.test(text) && !inner) throw new ImportError(HAPP_MESSAGE, 'Попросите у провайдера обычную ссылку https:// на подписку.')
+      const url = inner ?? text
+      const device = register ? this.#o.device.create() : this.#o.device.known(url)
+      try {
+        const { body, title, limitReached } = await downloadSubscription(url, { ca: trustedRoots(this.#o.test?.ca), device })
+        let name: string | null
+        try {
+          name = await this.#load(body)
+        } catch (e) {
+          if (e instanceof ImportError && limitReached) throw limitError()
+          if (e instanceof ImportError && device) e.offerDevice = false
+          throw e
+        }
+        this.#keep({ url, name: name ?? title ?? new URL(url).hostname, kind: 'url', body })
+      } catch (e) {
+        this.#pendingUrl = e instanceof ImportError && e.offerDevice ? url : null
+        throw e
+      }
+      if (device) this.#o.device.remember(url)
+      this.#pendingUrl = null
+    })
+  }
+
+  registerDevice(): Promise<Reply> {
+    return this.#pendingUrl ? this.#importUrl(this.#pendingUrl, true) : Promise.resolve({ ok: false, error: 'Сначала вставьте ссылку на подписку' })
+  }
+
+  async refresh(): Promise<Reply> {
+    if (!this.#secrets?.url) return { ok: false, error: 'Серверы добавлены списком, обновить их нельзя' }
+    const r = await this.#importUrl(this.#secrets.url)
+    this.#sourceError = r.ok ? null : r.error
+    this.#touch()
+    return r
+  }
+
+  async #guardImport(work: () => Promise<void>): Promise<Reply> {
+    if (this.#sourceBusy) return { ok: false, error: 'Подписка уже загружается' }
+    if (this.#search || this.#preparing) return { ok: false, error: 'Сначала остановите подбор сервера' }
+    this.#sourceBusy = true
+    this.#touch()
+    try {
+      await work()
+      this.#sourceError = null
+      if (this.#session.connected) void this.#session.reload()
+      return { ok: true }
+    } catch (e) {
+      if (e instanceof ImportError) return { ok: false, error: e.message, ...(e.hint ? { hint: e.hint } : {}), ...(e.offerDevice ? { offerDevice: true } : {}) }
+      if (e instanceof CoreStartError) return { ok: false, error: e.message }
+      return { ok: false, error: 'Не удалось прочитать подписку' }
+    } finally {
+      this.#sourceBusy = false
+      this.#touch()
+    }
+  }
+
+  /** Разбирает список. Прежние серверы меняет, только если новый прочитан. */
+  async #load(text: string): Promise<string | null> {
+    const parsed = parseSource(text, { allowLoopback: this.#o.testMode })
+    const rejected = await findRejectedRoutes(this.#o.coreBinary, parsed.nodes)
+    const accepted = parsed.nodes.filter((n) => !rejected.has(n.id))
+    if (!accepted.length) throw new ImportError('В подписке нет серверов, которые можно использовать')
+    const old = new Map([...this.#entries.values()].map((e) => [e.fp, e]))
+    const next = new Map<string, Entry>()
+    accepted.forEach((n, order) => {
+      const fp = fingerprintOf(n.outbound)
+      const id = old.get(fp)?.id ?? `n${++this.#counter}`
+      next.set(id, { ...n, id, order, fp, state: { id, name: n.name, status: 'idle', screening: null, series: null } })
+    })
+    this.#entries = next
+    this.#summary = { total: parsed.total, skipped: parsed.skipped.length + rejected.size }
+    return parsed.title ?? null
+  }
+
+  #keep(s: Pick<Secrets, 'url' | 'name' | 'kind' | 'body'>) {
+    const fps = new Set([...this.#entries.values()].map((e) => e.fp))
+    const quality = Object.fromEntries(Object.entries(this.#secrets?.quality ?? {}).filter(([fp]) => fps.has(fp)))
+    this.#secrets = { ...s, updatedAt: Date.now(), quality, last: this.#secrets?.last ?? null }
+    this.#save()
+  }
+
+  #save() {
+    if (this.#secrets) this.#saved = this.#o.store.save(this.#secrets)
+  }
+
+  async forget(): Promise<Reply> {
+    await this.stopSearch()
+    await this.disconnect()
+    this.#entries.clear()
+    this.#secrets = null
+    this.#searchNote = null
+    this.#sourceError = null
+    this.#o.store.clear()
+    this.#touch()
+    return { ok: true }
+  }
+
+  // ───────────── порядок серверов ─────────────
+
+  #quality = (e: Entry): Quality | null => this.#secrets?.quality[e.fp] ?? null
+
+  /** Лучшие впереди: минутный финал, короткий тест, быстрый отсев, непроверенные и в самом конце молчащие. */
+  #ordered(): Entry[] {
+    const rank = (e: Entry): [number, number] => {
+      const x = this.#quality(e)
+      if (!x) return [3, 0]
+      if (!x.ok) return [4, 0]
+      return [ORDER[x.tier], x.score ?? x.median ?? Infinity]
+    }
+    return [...this.#entries.values()].sort((a, b) => {
+      const [ga, sa] = rank(a)
+      const [gb, sb] = rank(b)
+      return ga - gb || sa - sb || a.order - b.order
+    })
+  }
+
+  // ───────────── подключение ─────────────
+
+  async connect(id: string | null, force = false): Promise<Reply> {
+    if (this.#session.connected) {
+      if (!id) return { ok: true }
+      await this.#session.switchTo(id)
+      this.#rememberLast()
+      return { ok: true }
+    }
+    if (this.#session.phase !== 'off') return { ok: false, error: 'Подождите, предыдущее действие ещё не закончено' }
+    if (!this.#entries.size) return { ok: false, error: 'Сначала добавьте подписку' }
+    if (id === null) {
+      // Ещё ничего не проверяли: сначала быстро находим живые, иначе «авто» было бы угадыванием.
+      const known = [...this.#entries.values()].some((e) => this.#quality(e)?.ok)
+      if (!known && !this.#search) {
+        await this.search('scan')
+        if (this.#cancelSearch) return { ok: true }
+        if (![...this.#entries.values()].some((e) => this.#quality(e)?.ok)) return { ok: false, error: 'Ни один сервер не ответил. Проверьте интернет или обновите подписку' }
+      }
+    }
+    const ok = await this.#session.connect(this.#prefs.mode, id, force)
+    if (ok) this.#rememberLast()
+    return { ok: true }
+  }
+
+  #rememberLast() {
+    const id = this.#session.view().server?.id
+    const e = id ? this.#entries.get(id) : null
+    if (e && this.#secrets) {
+      this.#secrets.last = e.fp
+      this.#save()
+    }
+  }
+
+  async disconnect(): Promise<Reply> {
+    await this.#session.disconnect()
+    return { ok: true }
+  }
+
+  async setPrefs(p: Partial<Prefs>): Promise<Reply> {
+    if (p.mode && p.mode !== this.#prefs.mode && this.#session.phase !== 'off') return { ok: false, error: 'Режим можно сменить только после отключения' }
+    const reload = p.russianDirect !== undefined && p.russianDirect !== this.#prefs.russianDirect
+    this.#prefs = {
+      mode: p.mode === 'tun' || p.mode === 'proxy' ? p.mode : this.#prefs.mode,
+      autoSwitch: typeof p.autoSwitch === 'boolean' ? p.autoSwitch : this.#prefs.autoSwitch,
+      russianDirect: typeof p.russianDirect === 'boolean' ? p.russianDirect : this.#prefs.russianDirect,
+    }
+    this.#o.store.savePrefs(this.#prefs)
+    this.#touch()
+    if (reload && this.#session.connected) await this.#session.reload()
+    return { ok: true }
+  }
+
+  // ───────────── подбор ─────────────
+
+  /**
+   * Проверяет серверы, не трогая подключение: замеры идут отдельным ядром
+   * и в режиме «весь трафик» привязаны к сетевой карте, то есть идут мимо своего же туннеля.
+   */
+  async search(kind: 'scan' | 'quick' = 'quick'): Promise<Reply> {
+    if (this.#search || this.#preparing) return { ok: false, error: 'Подбор уже идёт' }
+    if (!this.#entries.size) return { ok: false, error: 'Сначала добавьте подписку' }
+    this.#cancelSearch = false
+    this.#searchNote = null
+    this.#preparing = kind
+    this.#touch()
+    const list = [...this.#entries.values()]
+    const settings: Settings = { ...DEFAULT_SETTINGS, thresholdMs: 800, concurrency: 16, maxRps: 40, connectTimeoutMs: 3000, httpsUrl: this.#endpoint.url.href, ...this.#o.test?.timing }
+    const hosts = this.#session.hosts
+    const iface = this.#session.bindTo
+    const core = new CoreProcess(this.#o.coreBinary, (entries) => ({ ...buildCoreConfig(entries), ...(iface ? { dns: { hosts, servers: ['localhost'] } } : {}) }))
+    try {
+      for (const e of list) Object.assign(e.state, { status: 'idle', statusDetail: undefined, screening: null, series: null })
+      await core.start(list.map((e) => ({ id: e.id, outbound: bindOutbound(e.outbound, iface) })))
+      if (this.#cancelSearch) {
+        await core.stop()
+        return { ok: true }
+      }
+      const runner = new Runner(
+        list.map((e) => e.state),
+        { mode: kind, settings, method: 'https', endpoint: '', profileKey: 'tonnel', ...(this.#o.test?.finalMs ? { finalMs: this.#o.test.finalMs } : {}) },
+        {
+          createRoute: (id) => new HttpRoute(core.route(id), this.#endpoint, settings),
+          coreError: (id, since) => core.lastError(id, since),
+          checkInternet: async () => true,
+          onNode: () => this.#touch(),
+          onRun: () => {
+            // Пауза движка рассчитана на человека у экрана. Здесь её снимаем сами, когда связь вернётся.
+            if (runner.view().pause && !this.#cancelSearch) setTimeout(() => runner.resume(), 3000)
+            this.#touch()
+          },
+        },
+      )
+      core.once('exit', () => runner.coreDied())
+      this.#runner = runner
+      const done = runner.run()
+      this.#search = { kind, core, done }
+      this.#preparing = null
+      await done
+      this.#collect(list, runner.view().phase === 'finished', kind)
+      return { ok: true }
+    } catch {
+      this.#searchNote = { text: 'Подбор не удался. Повторите', bad: true }
+      return { ok: false, error: 'Подбор не удался. Повторите' }
+    } finally {
+      await core.stop()
+      for (const e of list) Object.assign(e.state, { status: 'idle', statusDetail: undefined, screening: null, series: null })
+      this.#runner = null
+      this.#search = null
+      this.#preparing = null
+      this.#touch()
+    }
+  }
+
+  async stopSearch(): Promise<Reply> {
+    this.#cancelSearch = true
+    this.#runner?.stop()
+    await this.#search?.done.catch(() => {})
+    return { ok: true }
+  }
+
+  /** Что известно о сервере по идущей или только что законченной проверке. Во время серии показатели растут вместе с ней. */
+  #measured(e: Entry, at: number): Quality | null {
+    const { series: s, screening, status } = e.state
+    if (['connect-error', 'auth-error', 'endpoint-error'].includes(status)) {
+      return { tier: 'scan', ok: false, median: null, p95: null, jitter: null, failurePct: 100, score: null, at, reason: e.state.statusDetail ?? 'Не отвечает' }
+    }
+    if (s && s.state === 'complete') {
+      const m = computeMetrics(s.probes, s.planned, 800)
+      const bad = exclusionReason(s, m, null)
+      return { tier: s.short ? 'short' : 'final', ok: bad === null, median: m.median, p95: m.p95, jitter: m.jitter, failurePct: m.failurePct ?? 100, score: m.score, at, ...(bad ? { reason: bad } : {}) }
+    }
+    if (!screening || screening.probes.length < 3) return null
+    // Серия ещё идёт: отклик уже честный, а о ровности судить рано.
+    const live = s && s.state === 'running' && s.probes.length >= 3 ? s : null
+    const m = computeMetrics(live ? live.probes : screening.probes, live ? live.planned : 3, 800)
+    const ok = screeningVerdict(screening.probes, 800).verdict !== 'insufficient'
+    return { tier: 'scan', ok, median: m.median, p95: null, jitter: null, failurePct: live ? 0 : (m.failurePct ?? 100), score: null, at, ...(s?.note ? { reason: s.note } : {}) }
+  }
+
+  /** Сохраняет оценки. До кого очередь не дошла, у тех остаются прежние. */
+  #collect(list: Entry[], finished: boolean, kind: 'scan' | 'quick') {
+    if (!this.#secrets) return
+    const at = Date.now()
+    for (const e of list) {
+      const x = this.#measured(e, at)
+      if (x) this.#secrets.quality[e.fp] = x
+    }
+    this.#save()
+    const alive = list.filter((e) => this.#quality(e)?.ok).length
+    if (!finished) this.#searchNote = null
+    else if (!alive) this.#searchNote = { text: 'Ни один сервер не ответил. Проверьте интернет или обновите подписку', bad: true }
+    else if (kind === 'quick') {
+      const best = this.#ordered()[0]!
+      const now = this.#session.view().server
+      this.#searchNote = { text: now && now.id !== best.id ? `Сейчас стабильнее всех «${best.name}»` : `Стабильнее всех «${best.name}»`, bad: false, bestId: best.id }
+    }
+  }
+
+  // ───────────── сон, выход ─────────────
+
+  wake() {
+    this.#runner?.interrupt('sleep')
+    void this.#session.wake()
+  }
+
+  async shutdown() {
+    this.#cancelSearch = true
+    this.#runner?.stop()
+    await Promise.all([this.#session.disconnect(), this.#search?.done.catch(() => {})])
+    await this.#search?.core.stop()
+    if (this.#timer) clearTimeout(this.#timer)
+  }
+
+  killSync() {
+    this.#session.killSync()
+    this.#search?.core.killSync()
+  }
+
+  /** Короткое сообщение вверху списка: например, чем закончилось обновление. */
+  say(text: string, bad = false) {
+    this.#searchNote = { text, bad }
+    this.#touch()
+  }
+
+  /** Подключается к тому же серверу, что и до перезапуска. */
+  async resume() {
+    const last = [...this.#entries.values()].find((e) => e.fp === this.#secrets?.last)
+    if (last) await this.connect(last.id)
+  }
+
+  refreshView() {
+    this.#touch()
+  }
+
+  // ───────────── состояние ─────────────
+
+  #touch() {
+    this.#timer ??= setTimeout(() => {
+      this.#timer = null
+      this.#o.onState(this.state())
+    }, 120)
+  }
+
+  #searchView(): SearchView | null {
+    if (this.#preparing) return { kind: this.#preparing, stage: 'preparing', progress: 0, etaMs: null, done: 0, total: this.#entries.size }
+    const v = this.#runner?.view()
+    if (!v || !this.#search) return null
+    const stage = v.phase === 'screening' ? 'screening' : v.phase === 'detail' ? 'short' : v.phase === 'final' ? 'final' : v.phase === 'paused' ? 'paused' : 'preparing'
+    return { kind: this.#search.kind, stage, progress: v.progress, etaMs: v.etaMs, ...(stage === 'screening' ? { done: v.screened, total: v.total } : { done: v.detailDone, total: v.detailTotal }) }
+  }
+
+  state(): AppState {
+    const s = this.#secrets
+    const active = this.#search !== null
+    const now = Date.now()
+    let place = 0
+    const servers = this.#ordered().map((e): ServerView => {
+      const old = this.#quality(e)
+      // Порядок строк во время проверки не меняем: щелчок по строке подключает, и она не должна убегать из-под курсора.
+      const live = active ? this.#measured(e, now) : null
+      const quality = live ?? old
+      const st = e.state.status
+      const testing = active && ['queued', 'connecting', 'screening', 'detail', 'detail-queued'].includes(st)
+      const progress = st === 'connecting' ? 0 : st === 'screening' ? (e.state.screening?.probes.length ?? 0) / 3 : st === 'detail' && e.state.series ? e.state.series.probes.length / e.state.series.planned : null
+      const { score: _score, ...view } = quality ?? { score: null }
+      return {
+        id: e.id, name: e.name, protocol: `${PROTOCOL[e.protocol]}${e.security === 'Reality' ? ' Reality' : ''}`,
+        place: old?.ok ? ++place : null, quality: quality ? (view as ServerView['quality']) : null, testing: testing ? { progress } : null, stale: active && !live && old !== null,
+      }
+    })
+    return structuredClone({
+      version: this.#o.version,
+      testMode: this.#o.testMode,
+      source: s && this.#entries.size ? { name: s.name, updatedAt: s.updatedAt, canRefresh: s.url !== null, ...this.#summary, busy: this.#sourceBusy, error: this.#sourceError, saved: this.#saved } : null,
+      locked: this.#o.store.locked,
+      servers,
+      connection: this.#session.view(),
+      search: this.#searchView(),
+      searchNote: this.#searchNote,
+      prefs: this.#prefs,
+      update: this.#o.updater?.view() ?? null,
+    })
+  }
+
+  /** Отчёт для разбора неполадок. В нём нет ни ссылок, ни ключей, ни адресов серверов, ни вашего адреса. */
+  report(): string {
+    const s = this.state()
+    const c = s.connection
+    const time = (t: number) => new Date(t).toISOString().slice(11, 19)
+    const ok = c.pings.filter((p) => p.ms !== null)
+    return [
+      `Тоннель ${s.version}, ${process.platform} ${os.release()} ${process.arch}`,
+      `Режим: ${s.prefs.mode}, автопереключение: ${s.prefs.autoSwitch}, российские сайты напрямую: ${s.prefs.russianDirect}`,
+      `Состояние: ${c.phase}${c.error ? `, ошибка: ${c.error.text}` : ''}`,
+      `Серверов: ${s.servers.length}, отвечают: ${s.servers.filter((x) => x.quality?.ok).length}, пропущено: ${s.source?.skipped ?? 0}`,
+      `Проверок: ${c.pings.length}, без ответа: ${c.pings.length - ok.length}`,
+      '',
+      ...c.log.map((l) => `${time(l.at)} ${l.text.replace(/«[^»]*»/g, '«сервер»')}`),
+    ].join('\n')
+  }
+}

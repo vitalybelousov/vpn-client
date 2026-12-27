@@ -1,0 +1,35 @@
+#!/usr/bin/env python3
+# Подмена networksetup для стенда: те же команды и тот же текст ответов, что у macOS.
+import json, sys, os, fcntl
+S='/var/tmp/fakemac/state.json'
+args=sys.argv[1:]; c=args[0]; svc=args[1] if len(args)>1 else None
+f=open(S,'r+'); fcntl.flock(f, fcntl.LOCK_EX); st=json.load(f)
+def save():
+    f.seek(0); f.truncate(); json.dump(st,f,ensure_ascii=False,indent=1); f.flush()
+def fail(t='** Error: The parameters were not valid.', code=4):
+    print(t); sys.exit(code)
+if c=='-listallnetworkservices':
+    print('An asterisk (*) denotes that a network service is disabled.')
+    for s in st['services']: print(('*' if s.get('off') else '')+s['name'])
+    sys.exit(0)
+s=next((x for x in st['services'] if x['name']==svc),None)
+if not s: fail(f'{svc} is not a recognized network service.\n** Error: The parameters were not valid.')
+if st.get('deny') and c.startswith('-set') and os.getuid()!=0: fail('** Error: Command requires admin privileges.', 14)
+kinds={'web':'web','secureweb':'secureweb','socksfirewall':'socks'}
+if c.startswith('-get') and c.endswith('proxy') and c[4:-5] in kinds:
+    p=s['proxy'][kinds[c[4:-5]]]; print(f"Enabled: {'Yes' if p['on'] else 'No'}\nServer: {p['server']}\nPort: {p['port']}\nAuthenticated Proxy Enabled: 0")
+elif c.startswith('-set') and c.endswith('proxystate') and c[4:-10] in kinds:
+    s['proxy'][kinds[c[4:-10]]]['on']= args[2]=='on'; save()
+elif c.startswith('-set') and c.endswith('proxy') and c[4:-5] in kinds:
+    s['proxy'][kinds[c[4:-5]]]={'on':True,'server':args[2],'port':int(args[3])}; save()
+elif c=='-getautoproxyurl': print(f"URL: {s.get('pac') or '(null)'}\nEnabled: {'Yes' if s.get('pacOn') else 'No'}")
+elif c=='-setautoproxystate': s['pacOn']=args[2]=='on'; save()
+elif c=='-getproxybypassdomains': print('\n'.join(s['bypass']) if s['bypass'] else f"There aren't any bypass domains set on {svc}.")
+elif c=='-setproxybypassdomains': s['bypass']=[] if args[2:]==['Empty'] else args[2:]; save()
+elif c=='-getdnsservers': print('\n'.join(s['dns']) if s['dns'] else f"There aren't any DNS Servers set on {svc}.")
+elif c=='-setdnsservers':
+    s['dns']=[] if args[2:]==['Empty'] else args[2:]; save()
+    if s is next(x for x in st['services'] if not x.get('off')):
+        dns=s['dns'] or [st['dhcpDns']]
+        open(st['resolv'],'w').write(''.join(f'nameserver {d}\n' for d in dns)+'options timeout:2 attempts:1\n')
+else: fail()

@@ -1,0 +1,353 @@
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, protocol, safeStorage, session, Tray, type IpcMainInvokeEvent } from 'electron'
+import { spawn } from 'node:child_process'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import originalFs from 'original-fs'
+import { readFile } from 'node:fs/promises'
+import path from 'node:path'
+import { CHANNEL, METHODS, type AppState, type Reply } from '../shared/vpn.ts'
+import { Controller, type ControllerOptions } from './controller.ts'
+import { cleanupLeftovers, CORE_NAME } from './core/runtimeDir.ts'
+import { DeviceRegistry } from './import/device.ts'
+import { trustedRoots } from './import/download.ts'
+import { Guard } from './mac/guard.ts'
+import { keychainCipher } from './mac/keychain.ts'
+import { Store, type Cipher } from './store.ts'
+import { UpdateError } from './update/format.ts'
+import { relaunchScript } from './update/install.ts'
+import { UPDATE_KEY } from './update/key.ts'
+import { Remote, UPDATE_URL } from './update/remote.ts'
+import { Updater, UPDATE_EXT } from './update/updater.ts'
+import trayOff from '../../build/tray-off.png'
+import trayOff2 from '../../build/tray-off@2x.png'
+import trayOn from '../../build/tray-on.png'
+import trayOn2 from '../../build/tray-on@2x.png'
+
+declare const __APP_VERSION__: string
+declare const __CORE_SHA256__: string | null
+
+/** Локальный стенд. Включается только явным ключом и всегда виден в окне. */
+const testMode = process.argv.includes('--test-mode')
+const mac = process.platform === 'darwin'
+
+protocol.registerSchemesAsPrivileged([{ scheme: 'app', privileges: { standard: true, secure: true } }])
+app.enableSandbox()
+// Интерфейсу сеть не нужна: всё идёт через главный процесс и ядро.
+app.commandLine.appendSwitch('host-rules', 'MAP * ~NOTFOUND')
+app.commandLine.appendSwitch('disable-background-networking')
+app.commandLine.appendSwitch('disable-component-update')
+if (testMode && process.env.TONNEL_USER_DATA) app.setPath('userData', process.env.TONNEL_USER_DATA)
+
+if (!mac && !testMode) {
+  console.error('Эта версия работает только на macOS')
+  app.exit(1)
+} else if (!app.requestSingleInstanceLock()) app.exit(0)
+else main()
+
+function corePath(): string {
+  return app.isPackaged ? path.join(process.resourcesPath, 'core', CORE_NAME) : path.join(app.getAppPath(), 'vendor', 'core', `${process.platform}-${process.arch}`, CORE_NAME)
+}
+
+/** Версия 0.1.0 шифровала подписку сама. Нужен, чтобы один раз прочитать её файл. */
+const builtin: Cipher = {
+  available: () => safeStorage.isEncryptionAvailable(),
+  encrypt: (t) => safeStorage.encryptString(t),
+  decrypt: (d) => safeStorage.decryptString(d),
+}
+
+function main() {
+  let win: BrowserWindow | null = null
+  let tray: Tray | null = null
+  let controller!: Controller
+  let state: AppState | null = null
+  let quitting = false
+  let updater: Updater | null = null
+  let remote: Remote | null = null
+  /** Файл обновления открыли раньше, чем приложение успело запуститься. */
+  let pendingFile: string | null = null
+
+  const show = () => {
+    if (!win) win = createWindow()
+    if (win.isMinimized()) win.restore()
+    win.show()
+    win.focus()
+  }
+
+  app.on('second-instance', show)
+  app.on('activate', show)
+  // Двойной щелчок по файлу обновления.
+  app.on('open-file', (e, file) => {
+    e.preventDefault()
+    if (!file.endsWith(UPDATE_EXT)) return
+    if (updater) {
+      updater.open(file)
+      show()
+    } else pendingFile = file
+  })
+  // Закрытое окно не отключает VPN: приложение остаётся в строке меню.
+  app.on('window-all-closed', () => {})
+  app.on('before-quit', (e) => {
+    if (quitting) return
+    e.preventDefault()
+    quitting = true
+    const limit = new Promise((r) => setTimeout(r, 12_000))
+    void Promise.race([controller?.shutdown().catch(() => {}) ?? Promise.resolve(), limit]).finally(() => {
+      updater?.stop()
+      remote?.stop()
+      controller?.killSync()
+      tray?.destroy()
+      app.exit(0)
+    })
+  })
+  for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.on(s, () => app.quit())
+  process.on('exit', () => controller?.killSync())
+  // Текст ошибки может содержать адрес или ключ, поэтому в консоль он не попадает.
+  process.on('uncaughtException', (e) => console.error('Внутренняя ошибка приложения', testMode ? e : ''))
+  process.on('unhandledRejection', (e) => console.error('Внутренняя ошибка приложения', testMode ? e : ''))
+
+  void app.whenReady().then(async () => {
+    cleanupLeftovers()
+    const userData = app.getPath('userData')
+    mkdirSync(userData, { recursive: true })
+    // Сразу говорим сторожу обновления, что новая версия запустилась: иначе через полминуты он вернёт прежнюю.
+    writeFileSync(path.join(userData, 'started'), __APP_VERSION__)
+    // Ping Stability на этом же компьютере уже могло занять место в подписке. Устройство то же самое, второе место не нужно.
+    const device = path.join(userData, 'device.json')
+    const sibling = path.join(app.getPath('appData'), 'Ping Stability', 'device.json')
+    if (!existsSync(device) && existsSync(sibling) && !testMode) copyFileSync(sibling, device)
+    const test = testMode && process.env.TONNEL_TEST ? (JSON.parse(readFileSync(process.env.TONNEL_TEST, 'utf8')) as NonNullable<ControllerOptions['test']> & { core?: string; update?: { dir: string; app: string; key: string; url?: string } }) : undefined
+    const upd = test?.update
+    const updatesDir = upd?.dir ?? path.join(app.getPath('home'), 'Tonnel')
+    updater = new Updater({
+      dir: updatesDir,
+      app: upd?.app ?? (mac && app.isPackaged ? path.resolve(process.execPath, '..', '..', '..') : null),
+      version: __APP_VERSION__,
+      key: upd?.key ?? UPDATE_KEY,
+      // Обычный модуль fs в Electron принимает app.asar за папку, а здесь нужен сам файл.
+      fs: originalFs,
+      onChange: () => controller?.refreshView(),
+    })
+    controller = new Controller({
+      updater,
+      coreBinary: test?.core ?? corePath(),
+      coreSha256: app.isPackaged && mac ? __CORE_SHA256__ : null,
+      version: __APP_VERSION__,
+      testMode,
+      store: new Store(userData, await keychainCipher(test ? { available: () => false, encrypt: () => Buffer.alloc(0), decrypt: () => '' } : builtin)),
+      guard: new Guard(userData),
+      device: new DeviceRegistry(device, process.getSystemVersion()),
+      ...(test ? { test } : {}),
+      onState: (s) => {
+        state = s
+        if (win && !win.isDestroyed()) win.webContents.send(CHANNEL('push'), s)
+        paintTray()
+      },
+      notify: (text) => {
+        if (win?.isFocused() || !Notification.isSupported()) return
+        const n = new Notification({ title: 'Тоннель', body: text, silent: true })
+        n.on('click', show)
+        n.show()
+      },
+    })
+
+    serveInterface()
+    registerIpc()
+    powerMonitor.on('resume', () => controller.wake())
+    buildMenu()
+    tray = new Tray(icon(false))
+    tray.setToolTip('Тоннель')
+    win = createWindow()
+    await controller.start()
+    updater.start()
+    remote = new Remote({
+      url: upd?.url ?? UPDATE_URL,
+      dir: updatesDir,
+      version: __APP_VERSION__,
+      key: upd?.key ?? UPDATE_KEY,
+      ca: trustedRoots(test?.ca),
+      fs: originalFs,
+      access: () => controller.session.access,
+      offered: () => updater!.view()?.version ?? null,
+      onFile: () => updater!.scan(),
+    })
+    // На стенде без своего адреса и при запуске из исходников обновления в сети не ищем.
+    if (upd?.url || (mac && app.isPackaged && !testMode)) remote.start()
+    if (pendingFile) updater.open(pendingFile)
+    paintTray()
+    await afterUpdate(path.join(userData, 'update.json'))
+  })
+
+  // ───────────── обновление ─────────────
+
+  async function installUpdate(): Promise<Reply> {
+    const done = await updater!.install()
+    if (!done) return { ok: false, error: updater!.view()?.error ?? 'Обновиться не получилось' }
+    const userData = app.getPath('userData')
+    writeFileSync(path.join(userData, 'update.json'), JSON.stringify({ from: __APP_VERSION__, to: done.version, resume: controller.session.connected, at: Date.now() }))
+    spawn('/bin/sh', ['-c', relaunchScript(done, process.pid, path.join(userData, 'started'))], { detached: true, stdio: 'ignore', cwd: '/' }).unref()
+    app.quit()
+    return { ok: true }
+  }
+
+  /** Первый запуск после обновления: говорим, чем оно кончилось, и возвращаем VPN, если он был включён. */
+  async function afterUpdate(file: string) {
+    if (!existsSync(file)) return
+    try {
+      const u = JSON.parse(readFileSync(file, 'utf8')) as { to: string; resume: boolean; at: number }
+      rmSync(file, { force: true })
+      if (Date.now() - u.at > 5 * 60_000) return
+      if (u.to === __APP_VERSION__) controller.say(`Обновлено до версии ${u.to}`)
+      else controller.say(`Версия ${u.to} не запустилась, вернулась прежняя`, true)
+      if (u.resume) await controller.resume()
+    } catch {
+      rmSync(file, { force: true })
+    }
+  }
+
+  async function checkUpdate(): Promise<Reply> {
+    try {
+      const found = (await remote!.check()) === 'found'
+      return { ok: true, text: found ? `Готова версия ${updater!.view()?.version ?? ''}`.trim() : `У вас последняя версия, ${__APP_VERSION__}` }
+    } catch (e) {
+      return { ok: false, error: e instanceof UpdateError ? e.message : 'Не удалось проверить обновления' }
+    }
+  }
+
+  async function chooseUpdate(): Promise<Reply> {
+    const r = await dialog.showOpenDialog(win!, { title: 'Файл обновления', properties: ['openFile'], filters: [{ name: 'Обновление Тоннеля', extensions: [UPDATE_EXT.slice(1)] }] })
+    const file = r.filePaths[0]
+    if (!file) return { ok: true }
+    return updater!.open(file) ? { ok: true } : { ok: false, error: updater!.view()?.error ?? 'Файл не подошёл' }
+  }
+
+  // ───────────── строка меню ─────────────
+
+  const images = new Map<boolean, Electron.NativeImage>()
+  function icon(on: boolean) {
+    const cached = images.get(on)
+    if (cached) return cached
+    const img = nativeImage.createFromDataURL(on ? trayOn : trayOff)
+    img.addRepresentation({ scaleFactor: 2, dataURL: on ? trayOn2 : trayOff2 })
+    img.setTemplateImage(true)
+    images.set(on, img)
+    return img
+  }
+
+  let painted = ''
+  function paintTray() {
+    if (!tray || !state) return
+    const c = state.connection
+    const on = c.phase !== 'off'
+    const title = c.phase === 'on' ? `Подключено: ${c.server?.name ?? ''}` : c.phase === 'off' ? 'VPN выключен' : c.phase === 'offline' ? 'Нет интернета' : c.phase === 'lost' ? 'Сервер не отвечает' : c.phase === 'stopping' ? 'Отключаюсь…' : 'Подключаюсь…'
+    const best = state.servers.filter((s) => s.place !== null).slice(0, 5)
+    const key = JSON.stringify([title, best.map((s) => s.id), state.servers.length > 0])
+    if (key === painted) return
+    painted = key
+    tray.setImage(icon(c.phase === 'on'))
+    tray.setToolTip(`Тоннель. ${title}`)
+    tray.setContextMenu(Menu.buildFromTemplate([
+      { label: title, enabled: false },
+      on ? { label: 'Отключить', enabled: c.phase !== 'stopping', click: () => void controller.disconnect() } : { label: 'Подключить лучший', enabled: state.servers.length > 0, click: () => void controller.connect(null) },
+      ...(best.length ? [{ type: 'separator' as const }, ...best.map((s) => ({ label: s.name, type: 'checkbox' as const, checked: s.id === c.server?.id, click: () => void controller.connect(s.id) }))] : []),
+      { type: 'separator' },
+      { label: 'Открыть окно', click: show },
+      { label: 'Завершить Тоннель', click: () => app.quit() },
+    ]))
+  }
+
+  // ───────────── окно ─────────────
+
+  function serveInterface() {
+    const uiRoot = path.join(import.meta.dirname, '..', 'renderer')
+    const types: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png' }
+    const ses = session.fromPartition('ui')
+    ses.protocol.handle('app', async (req) => {
+      const rel = decodeURIComponent(new URL(req.url).pathname).replace(/^\/+/, '') || 'index.html'
+      const file = path.resolve(uiRoot, rel)
+      if (!file.startsWith(uiRoot + path.sep)) return new Response(null, { status: 403 })
+      try {
+        return new Response(new Uint8Array(await readFile(file)), {
+          headers: {
+            'Content-Type': types[path.extname(file)] ?? 'application/octet-stream',
+            'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+            'X-Content-Type-Options': 'nosniff',
+          },
+        })
+      } catch {
+        return new Response(null, { status: 404 })
+      }
+    })
+    for (const x of [ses, session.defaultSession]) x.setSpellCheckerEnabled(false)
+    ses.setPermissionRequestHandler((_wc, _p, cb) => cb(false))
+    ses.setPermissionCheckHandler(() => false)
+    ses.webRequest.onBeforeRequest((d, cb) => cb({ cancel: !/^(app|devtools|data|blob):/.test(d.url) }))
+  }
+
+  function createWindow() {
+    const w = new BrowserWindow({
+      width: 960,
+      height: 680,
+      minWidth: 860,
+      minHeight: 600,
+      show: false,
+      title: 'Тоннель',
+      titleBarStyle: mac ? 'hiddenInset' : 'default',
+      backgroundColor: nativeTheme.shouldUseDarkColors ? '#171a20' : '#ffffff',
+      webPreferences: {
+        preload: path.join(import.meta.dirname, '..', 'preload', 'index.cjs'),
+        partition: 'ui', contextIsolation: true, sandbox: true, nodeIntegration: false, webSecurity: true, spellcheck: false, devTools: !app.isPackaged || testMode,
+      },
+    })
+    w.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    w.webContents.on('will-navigate', (e) => e.preventDefault())
+    w.webContents.on('will-attach-webview', (e) => e.preventDefault())
+    w.webContents.on('context-menu', (_e, p) => {
+      if (!p.isEditable && !p.selectionText) return
+      Menu.buildFromTemplate([
+        { role: 'cut', label: 'Вырезать', enabled: p.editFlags.canCut }, { role: 'copy', label: 'Копировать', enabled: p.editFlags.canCopy }, { role: 'paste', label: 'Вставить', enabled: p.editFlags.canPaste },
+      ]).popup({ window: w })
+    })
+    w.once('ready-to-show', () => w.show())
+    w.on('closed', () => (win = null))
+    void w.loadURL('app://ui/index.html')
+    return w
+  }
+
+  function registerIpc() {
+    const text = (v: unknown) => (typeof v === 'string' ? v : '')
+    const id = (v: unknown) => (typeof v === 'string' && /^n\d{1,9}$/.test(v) ? v : null)
+    const actions: Record<(typeof METHODS)[number], (...a: unknown[]) => unknown> = {
+      state: () => controller.state(),
+      importText: (t) => controller.importText(text(t).slice(0, 10 << 20)),
+      importClipboard: async () => controller.importText(await clipboard.readText(), 'clipboard'),
+      registerDevice: () => controller.registerDevice(),
+      refresh: () => controller.refresh(),
+      forget: () => controller.forget(),
+      connect: (v, force) => controller.connect(id(v), force === true),
+      disconnect: () => controller.disconnect(),
+      search: () => controller.search('quick'),
+      stopSearch: () => controller.stopSearch(),
+      setPrefs: (p) => controller.setPrefs(p && typeof p === 'object' ? (p as Record<string, never>) : {}),
+      installUpdate,
+      chooseUpdate,
+      checkUpdate,
+      dismissUpdate: () => (updater!.dismissError(), { ok: true }),
+      copyReport: async (): Promise<Reply> => (await clipboard.writeText(controller.report()), { ok: true }),
+    }
+    for (const m of METHODS) {
+      ipcMain.handle(CHANNEL(m), (e: IpcMainInvokeEvent, ...args: unknown[]) => {
+        // Принимаем вызовы только от собственной страницы верхнего уровня.
+        if (e.senderFrame !== e.sender.mainFrame || !e.senderFrame?.url.startsWith('app://ui/')) throw new Error('Отклонено')
+        return actions[m](...args)
+      })
+    }
+  }
+}
+
+function buildMenu() {
+  if (!mac) return Menu.setApplicationMenu(null)
+  Menu.setApplicationMenu(Menu.buildFromTemplate([
+    { label: 'Тоннель', submenu: [{ role: 'about', label: 'О программе' }, { type: 'separator' }, { role: 'hide', label: 'Скрыть Тоннель' }, { role: 'hideOthers', label: 'Скрыть остальные' }, { type: 'separator' }, { role: 'quit', label: 'Завершить Тоннель' }] },
+    { label: 'Правка', submenu: [{ role: 'undo', label: 'Отменить' }, { role: 'redo', label: 'Повторить' }, { type: 'separator' }, { role: 'cut', label: 'Вырезать' }, { role: 'copy', label: 'Копировать' }, { role: 'paste', label: 'Вставить' }, { role: 'selectAll', label: 'Выбрать всё' }] },
+    { label: 'Окно', role: 'windowMenu', submenu: [{ role: 'minimize', label: 'Свернуть' }, { role: 'close', label: 'Закрыть' }] },
+  ]))
+}

@@ -1,0 +1,10 @@
+node_modules
+dist
+release
+vendor
+.DS_Store
+*.log
+.env*
+# Закрытые ключи сюда попадать не должны.
+*.pem
+*.key

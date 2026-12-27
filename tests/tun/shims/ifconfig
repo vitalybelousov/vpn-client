@@ -1,0 +1,4 @@
+#!/bin/sh
+ip addr show dev "$1" 2>/dev/null | grep -q . || { echo "ifconfig: interface $1 does not exist" >&2; exit 1; }
+echo "$1: flags=8051<UP,POINTOPOINT,RUNNING,MULTICAST> mtu 1500"
+ip addr show dev "$1" | sed -n 's/^ *inet \([0-9.]*\).*/	inet \1 --> 172.19.0.1 netmask 0xfffffffc/p'

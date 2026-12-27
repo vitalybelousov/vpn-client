@@ -1,0 +1,118 @@
+import type { Metrics, NodeView, Probe, Series, Verdict } from './types.ts'
+
+export const SPIKE_OVER_MEDIAN_MS = 50
+export const MIN_SUCCESS_SHARE = 0.95
+
+export function median(sorted: number[]): number | null {
+  const n = sorted.length
+  if (!n) return null
+  const mid = n >> 1
+  return n % 2 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2
+}
+
+/** Значение на позиции ceil(0.95 × N), нумерация с единицы. */
+export function p95(sorted: number[]): number | null {
+  const n = sorted.length
+  // 0.95 × 20 в двоичной арифметике может дать 19.000000000000004, поэтому считаем в целых.
+  return n ? sorted[Math.ceil((95 * n) / 100) - 1]! : null
+}
+
+/** Среднее |разностей| соседних успешных проб. Через пропуск, ошибку и переподключение пары не строим. */
+export function jitter(probes: Probe[]): number | null {
+  let sum = 0
+  let pairs = 0
+  for (let i = 1; i < probes.length; i++) {
+    const a = probes[i - 1]!
+    const b = probes[i]!
+    if (a.status !== 'ok' || b.status !== 'ok' || b.afterReconnect || b.seq !== a.seq + 1) continue
+    sum += Math.abs(b.ms! - a.ms!)
+    pairs++
+  }
+  return pairs ? sum / pairs : null
+}
+
+export function computeMetrics(probes: Probe[], planned: number, thresholdMs: number): Metrics {
+  const ok = probes.filter((p) => p.status === 'ok').map((p) => p.ms!)
+  const sorted = [...ok].sort((a, b) => a - b)
+  const attempts = probes.length
+  const failures = attempts - ok.length
+  const timeouts = probes.filter((p) => p.status === 'timeout').length
+  const med = median(sorted)
+  const p = p95(sorted)
+  const j = jitter(probes)
+  const failurePct = attempts ? (failures / attempts) * 100 : null
+  return {
+    attempts,
+    success: ok.length,
+    planned,
+    median: med,
+    mean: ok.length ? ok.reduce((a, b) => a + b, 0) / ok.length : null,
+    min: sorted[0] ?? null,
+    max: sorted.at(-1) ?? null,
+    p95: p,
+    jitter: j,
+    failures,
+    timeouts,
+    otherErrors: failures - timeouts,
+    failurePct,
+    spikes: med === null ? 0 : ok.filter((v) => v > med + SPIKE_OVER_MEDIAN_MS).length,
+    aboveThreshold: ok.filter((v) => v > thresholdMs).length,
+    score: p !== null && j !== null && failurePct !== null ? p + 2 * j + 20 * failurePct : null,
+  }
+}
+
+export interface ScreeningVerdict {
+  verdict: Verdict
+  within: number
+  failed: number
+  /** Прошёл, но одна из проб не удалась или вышла за порог. */
+  warning: string | null
+}
+
+export function screeningVerdict(probes: Probe[], thresholdMs: number): ScreeningVerdict {
+  const ok = probes.filter((p) => p.status === 'ok')
+  const within = ok.filter((p) => p.ms! <= thresholdMs).length
+  const failed = probes.length - ok.length
+  const verdict: Verdict = ok.length < 2 ? 'insufficient' : within < 2 ? 'above' : 'passed'
+  let warning: string | null = null
+  if (verdict === 'passed') {
+    if (failed) warning = 'Одна из трёх проб не удалась'
+    else if (within < probes.length) warning = 'Одна из трёх проб выше порога'
+  }
+  return { verdict, within, failed, warning }
+}
+
+/** Причина, по которой серия не участвует в рейтинге. null — участвует. */
+export function exclusionReason(series: Series | null, m: Metrics | null, profileKey: string | null): string | null {
+  if (!series || !m) return 'Нет подробной проверки'
+  if (series.state === 'running') return 'Проверка ещё идёт'
+  if (series.state === 'stopped') return 'Серия остановлена'
+  if (series.state === 'interrupted') return 'Серия прервана'
+  if (series.state === 'failed') return series.note ?? 'Серия не завершена'
+  if (series.state === 'dropped') return series.note ?? 'Не прошёл в финал'
+  if (profileKey !== null && series.profileKey !== profileKey) return 'Измерен с другими настройками'
+  if (m.success / Math.max(1, m.attempts) < MIN_SUCCESS_SHARE) return 'Меньше 95% успешных проб'
+  if (m.jitter === null || m.score === null) return 'Недостаточно соседних проб для jitter'
+  return null
+}
+
+export interface Ranked {
+  node: NodeView
+  metrics: Metrics
+}
+
+/** Полная серия всегда выше короткой: она проверена дольше. */
+export const compareRanked = (a: Ranked, b: Ranked) =>
+  Number(a.node.series?.short ?? false) - Number(b.node.series?.short ?? false) ||
+  a.metrics.score! - b.metrics.score! ||
+  a.metrics.failurePct! - b.metrics.failurePct! ||
+  a.metrics.median! - b.metrics.median! ||
+  a.node.order - b.node.order
+
+export function rank(nodes: NodeView[], thresholdMs: number, profileKey: string | null): Ranked[] {
+  return nodes
+    .filter((n) => n.series)
+    .map((node) => ({ node, metrics: computeMetrics(node.series!.probes, node.series!.planned, thresholdMs) }))
+    .filter((r) => exclusionReason(r.node.series, r.metrics, profileKey) === null)
+    .sort(compareRanked)
+}

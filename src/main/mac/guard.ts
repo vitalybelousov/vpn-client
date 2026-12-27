@@ -1,0 +1,64 @@
+import { spawn } from 'node:child_process'
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import path from 'node:path'
+import { CORE_NAME } from '../core/runtimeDir.ts'
+import { q, run } from './shell.ts'
+
+/**
+ * Сторож. Обычный процесс без особых прав, живёт отдельно от приложения.
+ * Если приложение исчезнет, не попрощавшись, сторож вернёт сетевые настройки и закроет ядро.
+ *
+ * Каталог сеанса лежит в данных приложения, а не во временных файлах: если пропадёт питание,
+ * при следующем запуске по нему видно, что осталось исправить.
+ */
+export class Guard {
+  readonly dir: string
+
+  constructor(userData: string) {
+    this.dir = path.join(userData, 'session')
+  }
+
+  #file = (name: string) => path.join(this.dir, name)
+
+  /** Остался ли незакрытый сеанс после аварии. */
+  get dirty() {
+    return existsSync(this.#file('restore.sh'))
+  }
+
+  /** Записывает, как всё вернуть, и только потом разрешает что-либо менять. */
+  arm(restore: string) {
+    rmSync(this.dir, { recursive: true, force: true })
+    mkdirSync(this.dir, { recursive: true, mode: 0o700 })
+    writeFileSync(this.#file('restore.sh'), `${restore || ':'}\n`, { mode: 0o600 })
+    const script = `trap '' HUP INT
+while kill -0 ${process.pid} 2>/dev/null; do
+  [ -e ${q(this.#file('done'))} ] && exit 0
+  sleep 1
+done
+[ -e ${q(this.#file('done'))} ] && exit 0
+[ -e ${q(this.#file('restore.sh'))} ] || exit 0
+/bin/sh ${q(this.#file('restore.sh'))}
+P=$(cat ${q(this.#file('core.pid'))} 2>/dev/null)
+[ -n "$P" ] && ps -p "$P" -o command= | grep -q ${q(CORE_NAME)} && kill -9 "$P"
+rm -rf ${q(this.dir)}
+`
+    // Своя группа процессов: сигнал приложению сторожа не заденет.
+    spawn('/bin/sh', ['-c', script], { detached: true, stdio: 'ignore', cwd: '/' }).unref()
+  }
+
+  /** Ядро перезапускается при смене сервера, сторож должен знать текущее. */
+  notePid(pid: number | undefined) {
+    if (pid && existsSync(this.dir)) writeFileSync(this.#file('core.pid'), String(pid), { mode: 0o600 })
+  }
+
+  /** Возвращает настройки и отпускает сторожа. */
+  async disarm(alreadyRestored = false): Promise<boolean> {
+    if (!existsSync(this.dir)) return true
+    let ok = true
+    if (this.dirty && !alreadyRestored) ok = (await run('/bin/sh', [this.#file('restore.sh')], 20_000)).code === 0
+    if (!ok) return false
+    writeFileSync(this.#file('done'), '')
+    rmSync(this.#file('restore.sh'), { force: true })
+    return true
+  }
+}

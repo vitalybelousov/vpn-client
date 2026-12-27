@@ -1,0 +1,113 @@
+import { useEffect, useState } from 'react'
+import type { AppState, ConnectionView, Ping, VpnMode } from '../shared/vpn.ts'
+import { Portal } from './Portal.tsx'
+
+const country = new Intl.DisplayNames(['ru'], { type: 'region' })
+const clock = new Intl.DateTimeFormat('ru-RU', { hour: '2-digit', minute: '2-digit' })
+
+const TITLE: Record<ConnectionView['phase'], string> = {
+  off: 'VPN выключен', starting: 'Подключаюсь', on: 'Подключено', switching: 'Меняю сервер', offline: 'Нет интернета', searching: 'Ищу живой сервер', lost: 'Сервер не отвечает', stopping: 'Отключаюсь',
+}
+const MODES: [VpnMode, string, string][] = [
+  ['proxy', 'Браузеры и программы', 'Пароль не нужен. Игры идут мимо VPN'],
+  ['tun', 'Весь трафик и игры', 'macOS спросит пароль администратора'],
+]
+
+export function duration(ms: number): string {
+  const m = Math.floor(ms / 60_000)
+  if (m < 1) return 'меньше минуты'
+  if (m < 60) return `${m} мин`
+  return `${Math.floor(m / 60)} ч ${m % 60} мин`
+}
+
+interface Props {
+  state: AppState
+  onConnect(force?: boolean): void
+  onDisconnect(): void
+  onMode(m: VpnMode): void
+  onLog(): void
+}
+
+export function Panel({ state, onConnect, onDisconnect, onMode, onLog }: Props) {
+  const c = state.connection
+  const off = c.phase === 'off'
+  const scanning = off && state.search?.kind === 'scan'
+  const [now, setNow] = useState(Date.now())
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 10_000)
+    return () => clearInterval(t)
+  }, [])
+  const last = c.log[0]
+  return (
+    <section className={`panel phase-${scanning ? 'starting' : c.phase}`} aria-label="Подключение">
+      <Portal phase={scanning ? 'starting' : c.phase} />
+      <div className="status" role="status">
+        <h1>{scanning ? 'Выбираю сервер' : TITLE[c.phase]}</h1>
+        <p>{c.server ? c.server.name : scanning ? 'Быстрая проверка всей подписки' : off ? 'Сайты видят ваш настоящий адрес' : 'Проверяю серверы'}</p>
+      </div>
+      {off && !scanning
+        ? <button className="main go" disabled={!state.servers.length} onClick={() => onConnect()}>Подключить</button>
+        : <button className="main" disabled={c.phase === 'stopping'} onClick={onDisconnect}>{c.phase === 'starting' || scanning ? 'Отменить' : c.phase === 'stopping' ? 'Отключаюсь…' : 'Отключить'}</button>}
+
+      {off ? (
+        <>
+          {c.error && (
+            <div className="trouble" role="alert">
+              <p>{c.error.text}</p>
+              {c.error.canForce && <button onClick={() => onConnect(true)}>Подключить всё равно</button>}
+            </div>
+          )}
+          <fieldset className="modes" disabled={scanning}>
+            <legend>Что пускать через VPN</legend>
+            {MODES.map(([m, name, hint]) => (
+              <label key={m} className={state.prefs.mode === m ? 'on' : ''}>
+                <input type="radio" name="mode" checked={state.prefs.mode === m} onChange={() => onMode(m)} />
+                <span><b>{name}</b><small>{hint}</small></span>
+              </label>
+            ))}
+          </fieldset>
+        </>
+      ) : (
+        <div className="live">
+          <Pulse pings={c.pings} />
+          <dl>
+            <div><dt>Вас видят из</dt><dd>{c.exit && c.phase === 'on' ? <>{c.exit.country ? country.of(c.exit.country) : 'другой страны'} <span className="dim">{c.exit.ip}</span></> : c.phase === 'on' ? 'уточняю…' : '—'}</dd></div>
+            <div><dt>Запасные</dt><dd>{c.reserves.length ? c.reserves.map((r) => <span key={r.id} className="reserve">{r.name} <span className="dim">{r.ms !== null ? `${Math.round(r.ms)} мс` : r.checked ? 'молчит' : ''}</span></span>) : 'нет'}</dd></div>
+            <div><dt>Через VPN</dt><dd>{c.mode === 'tun' ? 'весь трафик' : 'браузеры и программы'}{c.since && <span className="dim"> {duration(now - c.since)}</span>}</dd></div>
+          </dl>
+        </div>
+      )}
+      {last && (
+        <button className={`event tone-${last.tone}`} onClick={onLog} title="Все события">
+          <time>{clock.format(last.at)}</time><span>{last.text}</span>
+        </button>
+      )}
+    </section>
+  )
+}
+
+/** Последние проверки: высота — отклик, пустое место с отметкой внизу — нет ответа. */
+function Pulse({ pings }: { pings: Ping[] }) {
+  const N = 90
+  const list = pings.slice(-N)
+  const values = list.filter((p) => p.ms !== null).map((p) => p.ms!)
+  const last = list.findLast((p) => !p.switched)
+  const sorted = [...values].sort((a, b) => a - b)
+  const top = Math.max(60, (sorted[Math.floor(sorted.length * 0.95)] ?? 0) * 1.35)
+  const lost = list.filter((p) => p.ms === null && !p.switched).length
+  const label = last ? (last.ms !== null ? `Отклик ${Math.round(last.ms)} миллисекунд, без ответа ${lost} из ${list.length}` : 'Нет ответа') : 'Проверок ещё не было'
+  return (
+    <div className="pulse">
+      <p><b>{last?.ms != null ? Math.round(last.ms) : '—'}</b> мс {lost > 0 && <span className="dim">без ответа {lost} из {list.length}</span>}</p>
+      <svg viewBox={`0 0 ${N * 3} 40`} preserveAspectRatio="none" role="img" aria-label={label}>
+        {list.map((p, i) => {
+          const x = (N - list.length + i) * 3
+          if (p.switched) return <rect key={p.t} className="cut" x={x + 0.75} y="0" width="1" height="40" />
+          if (p.ms === null) return <rect key={p.t} className="miss" x={x} y="34" width="2" height="6" />
+          const h = Math.max(2, Math.min(1, p.ms / top) * 40)
+          return <rect key={p.t} className={p.shaky ? 'shaky' : ''} x={x} y={40 - h} width="2" height={h} />
+        })}
+      </svg>
+    </div>
+  )
+}

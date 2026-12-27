@@ -1,0 +1,626 @@
+import { randomUUID } from 'node:crypto'
+import dns from 'node:dns/promises'
+import https from 'node:https'
+import os from 'node:os'
+import type { ConnectionView, LogEntry, Ping, VpnMode, VpnPhase } from '../../shared/vpn.ts'
+import { CoreProcess, reservePorts, type Outbound, type RouteAccess } from '../core/coreProcess.ts'
+import type { Guard } from '../mac/guard.ts'
+import {
+  currentDns, defaultInterface, dnsScripts, findOtherVpn, hasGlobalIpv6, interfaceTo, listServices, proxyApplyScript, proxyRestoreScript, readProxy, servicesWithTunnelDns,
+} from '../mac/network.ts'
+import { MacError, run } from '../mac/shell.ts'
+import { startTun, tunIsUp, type TunHandle } from '../mac/tun.ts'
+import type { Endpoint } from '../probe/tunnel.ts'
+import { bindOutbound, buildTunnelConfig, DIRECT_ID, directOutbound, hostNames, RUSSIAN_DOMAINS, UPSTREAM_DNS, type LocalPorts, type TunnelPlan } from './config.ts'
+import { fetchThrough, reachable, Watch } from './watch.ts'
+
+export interface Candidate {
+  id: string
+  name: string
+  outbound: Outbound
+}
+
+export interface SessionDeps {
+  coreBinary: string
+  /** Сумма ядра, записанная при сборке. null при запуске из исходников. */
+  coreSha256: string | null
+  guard: Guard
+  /** Все серверы, лучшие впереди. */
+  candidates(): Candidate[]
+  settings(): { autoSwitch: boolean; russianDirect: boolean }
+  /** Адрес, по которому проверяются серверы. */
+  endpoint: Endpoint
+  /** Адреса, по которым видно, есть ли интернет мимо VPN. */
+  internet: Endpoint[]
+  /** Отвечает, под каким адресом нас видно. */
+  whoami: Endpoint
+  upstreamDns?: string[]
+  onChange(): void
+  /** Важное событие, о котором стоит сообщить, даже если окно закрыто. */
+  notify(text: string): void
+}
+
+const ACTIVE_EVERY = 2000
+const RESERVE_EVERY = 15_000
+const RESERVES = 2
+const HISTORY = 90
+/** Столько новых серверов пробуем при подключении и при поиске замены, прежде чем сдаться. */
+const MAX_TRIED = 15
+
+const sleep = (ms: number, signal: AbortSignal) =>
+  new Promise<void>((resolve) => {
+    if (signal.aborted) return resolve()
+    const t = setTimeout(done, ms)
+    function done() {
+      clearTimeout(t)
+      signal.removeEventListener('abort', done)
+      resolve()
+    }
+    signal.addEventListener('abort', done, { once: true })
+  })
+
+export class SessionError extends Error {
+  /** Подключиться можно и так: предупреждение, а не запрет. */
+  canForce = false
+}
+
+/** Подключение: от нажатия кнопки до отключения. Само следит за сервером и меняет его. */
+export class Session {
+  #d: SessionDeps
+  #phase: VpnPhase = 'off'
+  #mode: VpnMode = 'proxy'
+  #error: ConnectionView['error'] = null
+  #since: number | null = null
+  #core: CoreProcess | null = null
+  #abort = new AbortController()
+  /** Живёт столько же, сколько текущий запуск ядра. */
+  #run = new AbortController()
+  #ports: LocalPorts = {}
+  #iface: string | null = null
+  #localDns: string[] = []
+  #hosts: Record<string, string[]> = {}
+  #active: Candidate | null = null
+  #reserves: Candidate[] = []
+  #watches = new Map<string, Watch>()
+  #pings: Ping[] = []
+  #exit: ConnectionView['exit'] = null
+  #tun: TunHandle | null = null
+  #log: LogEntry[] = []
+  #dead = new Map<string, number>()
+  #lock: Promise<unknown> = Promise.resolve()
+  #network = ''
+  /** Когда в последний раз проверяли запасные. Ноль: проверить при первой возможности. */
+  #reservesAt = 0
+  /** Адрес компьютера в сети, через которую идёт интернет. */
+  #address = ''
+
+  constructor(deps: SessionDeps) {
+    this.#d = deps
+  }
+
+  // ───────────── наружу ─────────────
+
+  get phase() {
+    return this.#phase
+  }
+
+  get connected() {
+    return this.#phase !== 'off' && this.#phase !== 'starting' && this.#phase !== 'stopping'
+  }
+
+  /** Сетевая карта, к которой нужно привязать посторонние замеры, чтобы они не ушли в туннель. */
+  get bindTo(): string | null {
+    return this.#tun ? this.#iface : null
+  }
+
+  /** Вход в активный сервер для запросов самого приложения. */
+  get access(): RouteAccess | null {
+    return this.connected && this.#core && this.#active ? this.#core.route(this.#active.id) : null
+  }
+
+  get hosts() {
+    return this.#hosts
+  }
+
+  view(): ConnectionView {
+    const reserve = (c: Candidate) => {
+      const w = this.#watches.get(c.id)
+      return { id: c.id, name: c.name, ms: w?.last?.ms ?? null, checked: !!w?.last }
+    }
+    return {
+      phase: this.#phase, mode: this.#mode, error: this.#error, since: this.#since, server: this.#active ? { id: this.#active.id, name: this.#active.name } : null,
+      reserves: this.#reserves.map(reserve), pings: this.#pings, exit: this.#exit, log: this.#log,
+    }
+  }
+
+  #set(phase: VpnPhase) {
+    this.#phase = phase
+    this.#d.onChange()
+  }
+
+  #note(text: string, tone: LogEntry['tone'] = 'info') {
+    this.#log = [{ at: Date.now(), text, tone }, ...this.#log].slice(0, 50)
+    this.#d.onChange()
+  }
+
+  /** Операции идут строго по одной: смена сервера не должна столкнуться с отключением. */
+  #exclusive<T>(work: () => Promise<T>): Promise<T> {
+    const next = this.#lock.then(work, work)
+    this.#lock = next.catch(() => {})
+    return next
+  }
+
+  // ───────────── подключение ─────────────
+
+  connect(mode: VpnMode, preferId: string | null, force = false): Promise<boolean> {
+    if (this.#phase !== 'off') return Promise.resolve(false)
+    this.#abort = new AbortController()
+    this.#error = null
+    this.#mode = mode
+    this.#pings = []
+    this.#exit = null
+    this.#dead.clear()
+    this.#active = this.#d.candidates().find((c) => c.id === preferId) ?? null
+    this.#set('starting')
+    return this.#exclusive(async () => {
+      try {
+        await this.#connect(mode, preferId, force)
+        this.#since = Date.now()
+        this.#set('on')
+        this.#note(`Подключено: ${this.#active!.name}`, 'good')
+        void this.#observe()
+        void this.#identify()
+        return true
+      } catch (e) {
+        const stopped = this.#abort.signal.aborted
+        await this.#teardown()
+        this.#active = null
+        this.#reserves = []
+        if (!stopped) {
+          const known = e instanceof SessionError || e instanceof MacError
+          this.#error = { text: known ? e.message : 'Не удалось подключиться', canForce: e instanceof SessionError && e.canForce }
+          this.#note(this.#error.text, 'bad')
+        }
+        this.#set('off')
+        return false
+      }
+    })
+  }
+
+  #check() {
+    if (this.#abort.signal.aborted) throw new SessionError('Отменено')
+  }
+
+  async #connect(mode: VpnMode, preferId: string | null, force: boolean) {
+    // Сначала только читаем. В системе ничего не меняется, пока сервер не ответил.
+    const services = await listServices()
+    if (!services.length) throw new SessionError('В macOS нет ни одного включённого сетевого подключения')
+    const before = await Promise.all(services.map(readProxy))
+    const other = await findOtherVpn(before)
+    if (other && !(force && mode === 'proxy')) {
+      throw Object.assign(new SessionError('Сейчас включён другой VPN. Отключите его, например в Happ, и повторите'), { canForce: mode === 'proxy' })
+    }
+    this.#iface = await defaultInterface()
+    if (!this.#iface) throw new SessionError('Нет интернета. Проверьте Wi‑Fi или кабель')
+    this.#network = signature()
+    this.#address = addressOf(this.#iface)
+    this.#localDns = mode === 'tun' ? await currentDns() : []
+
+    const [port] = await reservePorts(1)
+    this.#ports = mode === 'proxy' ? { http: port! } : { link: { port: port!, id: randomUUID() } }
+    this.#check()
+
+    const all = this.#d.candidates()
+    if (!all.length) throw new SessionError('Сначала добавьте подписку')
+    if (mode === 'tun') await this.#resolve(all)
+    const prefer = all.find((c) => c.id === preferId)
+    const order = prefer ? [prefer, ...all.filter((c) => c !== prefer)] : all
+    // Выбран конкретный сервер, а менять его запрещено: пробуем только его.
+    const list = prefer && !this.#d.settings().autoSwitch ? [prefer] : order.slice(0, MAX_TRIED)
+    const found = await this.#pick(list, order)
+    this.#check()
+    if (!found) {
+      const online = await reachable(this.#core!.route(DIRECT_ID), this.#d.internet, this.#abort.signal)
+      throw new SessionError(!online ? 'Нет интернета. Проверьте Wi‑Fi или кабель' : list.length === 1 ? `«${list[0]!.name}» не отвечает. Выберите другой сервер` : 'Серверы не отвечают. Обновите подписку или проверьте, не закончилась ли она')
+    }
+    if (prefer && found !== prefer) this.#note(`«${prefer.name}» не отвечает, выбран «${found.name}»`, 'warn')
+
+    if (mode === 'proxy') {
+      this.#d.guard.arm(await proxyRestoreScript(before))
+      this.#d.guard.notePid(this.#core!.pid)
+      this.#check()
+      await run('/bin/sh', ['-c', proxyApplyScript(services, port!)], 30_000)
+      const now = await readProxy(services[0]!)
+      if (!now.proxies.secureweb.enabled || now.proxies.secureweb.port !== port) throw new MacError('macOS не разрешила изменить настройки прокси. Войдите под администратором или выберите режим «Весь трафик»')
+      return
+    }
+
+    const dnsPlan = await dnsScripts(services)
+    this.#d.guard.arm(dnsPlan.restore)
+    this.#d.guard.notePid(this.#core!.pid)
+    this.#check()
+    this.#tun = await startTun({ signal: this.#abort.signal, core: this.#d.coreBinary, sha256: this.#d.coreSha256, dir: this.#d.guard.dir, link: this.#ports.link!, ipv6: hasGlobalIpv6(), dns: dnsPlan })
+    this.#check()
+    if (!(await this.#systemWorks())) throw new SessionError('Туннель включился, но сайты через него не открываются. Прежние настройки возвращены')
+  }
+
+  /** Обычный запрос компьютера, без прокси: проверяет маршруты, DNS и сервер разом. */
+  async #systemWorks(): Promise<boolean> {
+    const { url, ca } = this.#d.endpoint
+    for (let i = 0; i < 4; i++) {
+      this.#check()
+      const ok = await new Promise<boolean>((resolve) => {
+        const req = https.get(url, { agent: false, timeout: 4000, ...(ca ? { ca } : {}) }, (res) => {
+          res.resume()
+          resolve(res.statusCode === 204 || res.statusCode === 200)
+        })
+        req.on('timeout', () => req.destroy())
+        req.on('error', () => resolve(false))
+      })
+      if (ok && (await interfaceTo('1.1.1.1')) === this.#tun?.name) return true
+      await sleep(700, this.#abort.signal)
+    }
+    return false
+  }
+
+  /** Имена серверов узнаём, пока туннеля нет. Старый ответ храним: он пригодится, когда спросить уже не у кого. */
+  async #resolve(list: Candidate[]) {
+    const names = [...new Set(list.flatMap((c) => hostNames(c.outbound)))]
+    const one = async (h: string) => {
+      const timeout = new Promise<null>((r) => setTimeout(() => r(null), 3000).unref())
+      const found = await Promise.race([dns.lookup(h, { all: true, family: 4 }).catch(() => null), timeout])
+      if (found?.length) this.#hosts[h] = found.map((a) => a.address)
+    }
+    await Promise.all(names.map(one))
+  }
+
+  /** Проверяет серверы тройками и оставляет активным первый ответивший по порядку. Остальные живые становятся запасными. */
+  async #pick(list: Candidate[], order: Candidate[]): Promise<Candidate | null> {
+    for (let i = 0; i < list.length; i += 1 + RESERVES) {
+      this.#check()
+      const batch = list.slice(i, i + 1 + RESERVES)
+      await this.#launch(batch[0]!, batch.slice(1))
+      const results = await Promise.all(batch.map((c) => this.#watches.get(c.id)!.check()))
+      batch.forEach((c, k) => (results[k]!.ms === null ? this.#dead.set(c.id, Date.now()) : this.#dead.delete(c.id)))
+      const alive = batch.filter((_, k) => results[k]!.ms !== null)
+      const winner = alive[0]
+      if (!winner) continue
+      const spare = this.#spare(winner, [...alive.slice(1), ...order])
+      if (winner !== batch[0] || spare.some((c, k) => c !== batch[k + 1])) await this.#launch(winner, spare)
+      return winner
+    }
+    return null
+  }
+
+  #spare(active: Candidate, order: Candidate[]): Candidate[] {
+    const recent = (c: Candidate) => (this.#dead.get(c.id) ?? 0) > Date.now() - 120_000
+    const seen = new Set([active.id])
+    return order.filter((c) => !seen.has(c.id) && seen.add(c.id) && !recent(c)).slice(0, RESERVES)
+  }
+
+  /** Перезапускает ядро с другим активным сервером. Порты для системы остаются теми же. */
+  async #launch(active: Candidate, reserves: Candidate[]) {
+    this.#run.abort()
+    this.#run = new AbortController()
+    const old = this.#core
+    this.#core = null
+    await old?.stop()
+    const iface = this.#ports.link ? this.#iface : null
+    const plan: TunnelPlan = {
+      activeId: active.id, ports: this.#ports, iface, hosts: this.#hosts,
+      upstreamDns: this.#d.upstreamDns ?? UPSTREAM_DNS, localDns: this.#localDns,
+      directDomains: this.#d.settings().russianDirect ? RUSSIAN_DOMAINS : [],
+    }
+    const routes = [active, ...reserves].map((c) => ({ id: c.id, outbound: bindOutbound(c.outbound, iface) }))
+    routes.push({ id: DIRECT_ID, outbound: directOutbound(iface) })
+    for (let attempt = 0; ; attempt++) {
+      const core = new CoreProcess(this.#d.coreBinary, (entries) => buildTunnelConfig(entries, plan))
+      try {
+        await core.start(routes)
+        this.#core = core
+        this.#d.guard.notePid(core.pid)
+        core.once('exit', () => {
+          // Ядро упало само. Поднимаем его с теми же портами: система этого почти не заметит.
+          if (this.#core === core && this.connected) void this.#exclusive(async () => {
+            if (this.#core !== core || !this.connected) return
+            this.#note('Сетевое ядро перезапущено', 'warn')
+            await this.#relaunch()
+          })
+        })
+        break
+      } catch (e) {
+        await core.stop()
+        if (attempt >= 3) throw e
+        await sleep(150 * (attempt + 1), this.#abort.signal)
+      }
+    }
+    this.#active = active
+    this.#reserves = reserves
+    this.#reservesAt = 0
+    this.#watches = new Map([active, ...reserves].map((c) => [c.id, new Watch(this.#core!.route(c.id), this.#d.endpoint, this.#run.signal)]))
+    this.#d.onChange()
+  }
+
+  async #relaunch() {
+    if (this.#active) await this.#launch(this.#active, this.#reserves)
+  }
+
+  /** Под каким адресом нас видно через текущий сервер. Только для показа. */
+  async #identify() {
+    const core = this.#core
+    const active = this.#active
+    if (!core || !active) return
+    const text = await fetchThrough(core.route(active.id), this.#d.whoami, this.#run.signal)
+    if (this.#active !== active || this.#core !== core) return
+    const ip = /^ip=(\S+)$/m.exec(text ?? '')?.[1]
+    const country = /^loc=([A-Z]{2})$/m.exec(text ?? '')?.[1]
+    this.#exit = ip ? { ip, country: country ?? null } : null
+    this.#d.onChange()
+  }
+
+  // ───────────── наблюдение ─────────────
+
+  async #observe() {
+    const life = this.#abort.signal
+    while (!life.aborted) {
+      const started = Date.now()
+      if (this.#tun && !tunIsUp(this.#tun.name)) return void this.#lostTunnel()
+      if (signature() !== this.#network) await this.#networkChanged()
+      if (life.aborted) return
+
+      if (started - this.#reservesAt > RESERVE_EVERY) {
+        this.#reservesAt = started
+        for (const c of this.#reserves) void this.#watches.get(c.id)?.check().then(() => this.#d.onChange())
+      }
+      const watch = this.#active && this.#watches.get(this.#active.id)
+      if (watch) {
+        const r = await watch.check()
+        if (life.aborted) return
+        // Пока шла проверка, сервер могли сменить: старый ответ больше ничего не значит.
+        if (watch === this.#watches.get(this.#active!.id)) {
+          this.#pings = [...this.#pings, { t: started, ms: r.ms, shaky: r.retried }].slice(-HISTORY)
+          if (r.ms !== null) {
+            if (this.#phase === 'offline' || this.#phase === 'lost' || this.#phase === 'searching') {
+              this.#note(this.#phase === 'offline' ? 'Интернет вернулся' : `«${this.#active!.name}» снова отвечает`, 'good')
+              this.#set('on')
+              this.#reservesAt = 0
+            }
+            if (this.#phase === 'on' && this.#shaky()) await this.#exclusive(() => this.#replaceShaky())
+          } else {
+            // Не ответил ни по старому соединению, ни по новому. Решение примет activeDied после ещё одной попытки.
+            await this.#exclusive(() => this.#activeDied())
+          }
+          this.#d.onChange()
+        }
+      }
+      await sleep(Math.max(0, (this.#phase === 'on' ? ACTIVE_EVERY : 3000) - (Date.now() - started)), life)
+    }
+  }
+
+  /** Сервер отвечает, но слишком часто теряет запросы. */
+  #shaky() {
+    const last = this.#pings.slice(-20)
+    return last.length === 20 && last.filter((p) => p.shaky || p.ms === null).length >= 6
+  }
+
+  async #replaceShaky() {
+    if (!this.#d.settings().autoSwitch) return
+    const good = await this.#aliveReserve()
+    if (!good || this.#abort.signal.aborted) return
+    await this.#switch(good, `«${this.#active!.name}» теряет запросы`)
+  }
+
+  async #aliveReserve(): Promise<Candidate | null> {
+    const results = await Promise.all(this.#reserves.map((c) => this.#watches.get(c.id)!.check()))
+    return this.#reserves.find((_, i) => results[i]!.ms !== null) ?? null
+  }
+
+  async #activeDied() {
+    if (this.#abort.signal.aborted || !this.#active) return
+    const active = this.#active
+    const [reserve, online, again] = await Promise.all([
+      this.#aliveReserve(),
+      reachable(this.#core!.route(DIRECT_ID), this.#d.internet, this.#run.signal),
+      this.#watches.get(active.id)!.check(),
+    ])
+    if (this.#abort.signal.aborted || again.ms !== null) return
+    this.#dead.set(active.id, Date.now())
+    if (!reserve && !online) {
+      if (this.#phase !== 'offline') {
+        this.#set('offline')
+        this.#note('Пропал интернет. Подключение восстановится само', 'warn')
+      }
+      return
+    }
+    if (!this.#d.settings().autoSwitch) {
+      if (this.#phase !== 'lost') {
+        this.#set('lost')
+        this.#note(`«${active.name}» не отвечает. Автопереключение выключено`, 'bad')
+        this.#d.notify(`${active.name} не отвечает`)
+      }
+      return
+    }
+    if (reserve) return this.#switch(reserve, `«${active.name}» не отвечает`)
+
+    // Запасные тоже молчат, а интернет есть: ищем дальше по списку.
+    const first = this.#phase !== 'searching'
+    this.#set('searching')
+    const all = this.#d.candidates()
+    const rest = this.#spareAll(all)
+    const found = await this.#pick(rest.length ? rest.slice(0, MAX_TRIED) : all.slice(0, MAX_TRIED), all).catch(() => null)
+    if (this.#abort.signal.aborted) return
+    if (found) return this.#switched(found, `«${active.name}» не отвечает`)
+    await this.#launch(active, this.#spare(active, all))
+    if (first) {
+      this.#note('Интернет есть, но серверы не отвечают. Продолжаю искать', 'bad')
+      this.#d.notify('Серверы не отвечают. Возможно, пора обновить подписку')
+    }
+  }
+
+  #spareAll(all: Candidate[]) {
+    return all.filter((c) => (this.#dead.get(c.id) ?? 0) < Date.now() - 120_000)
+  }
+
+  async #switch(to: Candidate, why: string) {
+    this.#set('switching')
+    const from = this.#active!
+    const all = this.#d.candidates()
+    // Прежний сервер остаётся в запасе последним: вдруг он оживёт раньше остальных.
+    const reserves = this.#spare(to, [...this.#reserves.filter((c) => c.id !== to.id), ...all])
+    await this.#launch(to, reserves.length ? reserves : [from])
+    this.#switched(to, why)
+  }
+
+  #switched(to: Candidate, why: string) {
+    this.#pings = [...this.#pings, { t: Date.now(), ms: null, shaky: false, switched: true }].slice(-HISTORY)
+    this.#exit = null
+    this.#set('on')
+    this.#note(`${why}, переключено на «${to.name}»`, 'warn')
+    this.#d.notify(`Переключено на ${to.name}`)
+    void this.#identify()
+  }
+
+  async #networkChanged() {
+    await sleep(800, this.#abort.signal)
+    const iface = await defaultInterface()
+    this.#network = signature()
+    if (!iface) {
+      if (this.#phase !== 'offline') {
+        this.#set('offline')
+        this.#note('Пропал интернет. Подключение восстановится само', 'warn')
+      }
+      return
+    }
+    // Рядом появилась виртуальная машина или второй адаптер, а путь в интернет прежний: соединения не трогаем.
+    if (iface === this.#iface && addressOf(iface) === this.#address) return
+    await this.#exclusive(async () => {
+      if (this.#abort.signal.aborted || !this.connected) return
+      this.#address = addressOf(iface)
+      this.#iface = iface
+      if (this.#ports.link) this.#localDns = await currentDns()
+      this.#note('Сеть изменилась, подключение обновлено')
+      await this.#relaunch()
+    })
+  }
+
+  async #lostTunnel() {
+    this.#tun = null
+    await this.#exclusive(async () => {
+      if (this.#phase === 'off' || this.#abort.signal.aborted) return
+      this.#abort.abort()
+      await this.#teardown()
+      this.#finish('Туннель закрылся, VPN выключен. Подключитесь снова')
+      this.#d.notify('Туннель закрылся, VPN выключен')
+    })
+  }
+
+  // ───────────── команды ─────────────
+
+  /** Пользователь выбрал другой сервер, не отключаясь. */
+  switchTo(id: string): Promise<boolean> {
+    return this.#exclusive(async () => {
+      if (!this.connected || this.#active?.id === id) return false
+      const to = this.#d.candidates().find((c) => c.id === id)
+      if (!to) return false
+      this.#set('switching')
+      const back = this.#active!
+      const reserves = this.#reserves
+      if (this.#ports.link) await this.#resolve([to])
+      await this.#launch(to, this.#spare(to, this.#d.candidates()))
+      const ok = (await this.#watches.get(to.id)!.check()).ms !== null
+      if (this.#abort.signal.aborted) return false
+      if (!ok) {
+        this.#dead.set(to.id, Date.now())
+        await this.#launch(back, reserves.filter((c) => c.id !== to.id))
+        this.#set('on')
+        this.#note(`«${to.name}» не отвечает, остаёмся на «${back.name}»`, 'warn')
+        return false
+      }
+      this.#dead.delete(to.id)
+      this.#pings = []
+      this.#exit = null
+      this.#set('on')
+      this.#note(`Переключено на «${to.name}»`, 'good')
+      void this.#identify()
+      return true
+    })
+  }
+
+  /** Изменились настройки или список серверов: ядру нужна новая конфигурация. */
+  reload(): Promise<void> {
+    return this.#exclusive(async () => {
+      if (!this.connected || !this.#active) return
+      const all = this.#d.candidates()
+      const active = all.find((c) => c.id === this.#active!.id) ?? this.#active
+      if (this.#ports.link) await this.#resolve(all)
+      await this.#launch(active, this.#spare(active, all))
+    })
+  }
+
+  /** Компьютер проснулся: старые соединения мертвы, хотя сервер, скорее всего, жив. */
+  wake(): Promise<void> {
+    if (!this.connected) return Promise.resolve()
+    return this.#exclusive(async () => {
+      if (!this.connected) return
+      this.#iface = (await defaultInterface()) ?? this.#iface
+      this.#network = signature()
+      this.#address = addressOf(this.#iface)
+      await this.#relaunch()
+      this.#note('Компьютер проснулся, подключение обновлено')
+    })
+  }
+
+  disconnect(): Promise<void> {
+    if (this.#phase === 'off') return Promise.resolve()
+    this.#abort.abort()
+    this.#run.abort()
+    this.#set('stopping')
+    return this.#exclusive(async () => {
+      if (this.#phase === 'off') return
+      const clean = await this.#teardown()
+      this.#finish(clean ? null : 'Не удалось вернуть сетевые настройки. Откройте «Системные настройки» → «Сеть» и проверьте прокси и DNS')
+      this.#note('Отключено')
+    })
+  }
+
+  #finish(error: string | null) {
+    this.#since = null
+    this.#active = null
+    this.#reserves = []
+    this.#watches.clear()
+    this.#exit = null
+    this.#error = error ? { text: error, canForce: false } : null
+    this.#set('off')
+  }
+
+  /** Сначала возвращаем систему, потом гасим ядро: иначе был бы миг, когда трафику некуда идти. */
+  async #teardown(): Promise<boolean> {
+    this.#run.abort()
+    let clean = true
+    // DNS вернула часть с правами администратора. Проверяем, а не делаем второй раз: обычному пользователю это запрещено.
+    let restored = false
+    if (this.#tun) {
+      clean = await this.#tun.stop()
+      this.#tun = null
+      restored = clean && (await servicesWithTunnelDns().catch(() => ['?'])).length === 0
+    }
+    clean = (await this.#d.guard.disarm(restored)) && clean
+    const core = this.#core
+    this.#core = null
+    await core?.stop()
+    return clean
+  }
+
+  killSync() {
+    this.#core?.killSync()
+  }
+}
+
+const addressOf = (iface: string | null) => (iface ? (os.networkInterfaces()[iface] ?? []).filter((a) => a.family === 'IPv4').map((a) => a.address).join() : '')
+
+function signature(): string {
+  const list = Object.entries(os.networkInterfaces()).flatMap(([name, l]) =>
+    /^(utun|awdl|llw|lo)/.test(name) ? [] : (l ?? []).filter((a) => !a.internal && a.family === 'IPv4' && !a.address.startsWith('169.254')).map((a) => `${name}|${a.address}`),
+  )
+  return list.sort().join(',')
+}

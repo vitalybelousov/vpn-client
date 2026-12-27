@@ -1,0 +1,8 @@
+#!/bin/sh
+# Подмена «Связки ключей»: одна запись в файле.
+F=/var/tmp/fakemac/keychain
+case "$1" in
+  -i) read -r line; echo "$line" | sed -n 's/^add-generic-password .* -w \([0-9a-f]*\)$/\1/p' > "$F"; chmod a+rw "$F" 2>/dev/null; exit 0;;
+  find-generic-password) [ -s "$F" ] || { echo 'security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain.' >&2; exit 44; }; cat "$F";;
+  *) exit 2;;
+esac

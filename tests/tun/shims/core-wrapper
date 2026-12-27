@@ -1,0 +1,4 @@
+#!/bin/bash
+# На Linux ядро берёт себе сам адрес шлюза, на Mac — следующий за ним. Приводим к поведению Mac.
+for a in "$@"; do case $a in */tun.json) sed -i 's#172.19.0.1/30#172.19.0.2/30#' "$a";; esac; done
+exec REAL_CORE "$@"

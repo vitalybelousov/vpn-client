@@ -1,0 +1,3 @@
+#!/bin/sh
+echo "$1" >> /var/tmp/fakemac/opened
+touch "$(cat /var/tmp/fakemac/mark)"

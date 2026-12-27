@@ -1,0 +1,61 @@
+appId: app.tonnel.desktop
+productName: Tonnel
+copyright: Tonnel
+directories:
+  output: release
+  buildResources: build
+files:
+  - dist/**
+  - package.json
+  - '!node_modules/**'
+asar: true
+electronLanguages: [ru, en-US]
+npmRebuild: false
+extraResources:
+  - from: licenses
+    to: licenses
+# Лишние способы повлиять на приложение через переменные и ключи запуска отключены в самом бинарнике.
+electronFuses:
+  runAsNode: false
+  enableCookieEncryption: false
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false
+  enableEmbeddedAsarIntegrityValidation: true
+  onlyLoadAppFromAsar: true
+  grantFileProtocolExtraPrivileges: false
+mac:
+  icon: build/icon.png
+  category: public.app-category.utilities
+  minimumSystemVersion: '13.0'
+  # Сертификата Apple нет: подпись только локальная (ad-hoc), без нотариального заверения.
+  identity: '-'
+  hardenedRuntime: false
+  gatekeeperAssess: false
+  extendInfo:
+    CFBundleDisplayName: Тоннель
+    CFBundleDocumentTypes:
+      - CFBundleTypeName: Обновление Тоннеля
+        CFBundleTypeRole: Viewer
+        LSHandlerRank: Owner
+        LSItemContentTypes: [app.tonnel.update]
+    UTExportedTypeDeclarations:
+      - UTTypeIdentifier: app.tonnel.update
+        UTTypeDescription: Обновление Тоннеля
+        UTTypeConformsTo: [public.data]
+        UTTypeTagSpecification:
+          public.filename-extension: [tonnelupdate]
+  target:
+    - { target: dmg, arch: [arm64] }
+  extraResources:
+    - from: vendor/core/darwin-arm64
+      to: core
+  artifactName: Tonnel-${version}-arm64.${ext}
+linux:
+  icon: build/icon.png
+  category: Utility
+  target:
+    - { target: dir, arch: [x64] }
+  extraResources:
+    - from: vendor/core/linux-x64
+      to: core
+publish: null

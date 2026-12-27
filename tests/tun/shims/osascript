@@ -1,0 +1,10 @@
+#!/bin/bash
+# Подмена окна с паролем: предпоследний аргумент — скрипт, последний — текст окна.
+script="${@: -2:1}"; prompt="${@: -1}"
+echo "$prompt" >> /var/tmp/fakemac/prompts
+mode=$(cat /var/tmp/fakemac/osascript 2>/dev/null)
+[ "$mode" = cancel ] && { echo 'execution error: User canceled. (-128)' >&2; exit 1; }
+[ "$mode" = wait ] && sleep 60
+err=$(sudo -n /bin/sh -c "$script" 2>&1 >/dev/null); code=$?
+[ $code = 0 ] && exit 0
+echo "141:180: execution error: ${err:-The command exited with a non-zero status.} ($code)" >&2; exit 1

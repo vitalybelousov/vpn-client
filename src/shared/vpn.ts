@@ -1,0 +1,115 @@
+export type VpnMode = 'proxy' | 'tun'
+
+/**
+ * off — выключен; starting — подключается; on — работает; switching — меняет сервер;
+ * offline — нет интернета; searching — серверы молчат, ищем замену; lost — сервер молчит, менять запрещено.
+ */
+export type VpnPhase = 'off' | 'starting' | 'on' | 'switching' | 'offline' | 'searching' | 'lost' | 'stopping'
+
+export interface Ping {
+  t: number
+  ms: number | null
+  /** Ответ пришёл только со второй попытки. */
+  shaky: boolean
+  switched?: boolean
+}
+
+export interface LogEntry {
+  at: number
+  text: string
+  tone: 'info' | 'good' | 'warn' | 'bad'
+}
+
+export interface ConnectionView {
+  phase: VpnPhase
+  mode: VpnMode
+  error: { text: string; canForce: boolean } | null
+  since: number | null
+  server: { id: string; name: string } | null
+  reserves: { id: string; name: string; ms: number | null; checked: boolean }[]
+  pings: Ping[]
+  exit: { ip: string; country: string | null } | null
+  log: LogEntry[]
+}
+
+export interface QualityView {
+  tier: 'scan' | 'short' | 'final'
+  ok: boolean
+  median: number | null
+  p95: number | null
+  jitter: number | null
+  failurePct: number
+  at: number
+  reason?: string
+}
+
+export interface ServerView {
+  id: string
+  name: string
+  protocol: string
+  /** Место в списке «лучшие впереди», с единицы. null, если ещё не проверен или не отвечает. */
+  place: number | null
+  quality: QualityView | null
+  /** Идёт проверка этого сервера: доля сделанных проб от 0 до 1, null — ждёт очереди. Показатели при этом уже обновляются. */
+  testing: { progress: number | null } | null
+  /** Показатели прошлой проверки: в этой до сервера ещё не дошли. */
+  stale: boolean
+}
+
+export interface SearchView {
+  kind: 'scan' | 'quick'
+  stage: 'preparing' | 'screening' | 'short' | 'final' | 'paused'
+  progress: number
+  etaMs: number | null
+  /** Сколько серверов уже проверено на этом шаге. */
+  done: number
+  total: number
+}
+
+export interface UpdateView {
+  /** null, если открыть удалось только ошибку: файл не подошёл. */
+  version: string | null
+  notes: string[]
+  installing: boolean
+  error: string | null
+}
+
+export interface AppState {
+  version: string
+  testMode: boolean
+  source: { name: string; updatedAt: number; canRefresh: boolean; total: number; skipped: number; busy: boolean; /** Последнее обновление не удалось. */ error: string | null; saved: boolean } | null
+  locked: boolean
+  servers: ServerView[]
+  connection: ConnectionView
+  search: SearchView | null
+  /** Чем закончился последний подбор. */
+  searchNote: { text: string; bad: boolean; bestId?: string } | null
+  prefs: { mode: VpnMode; autoSwitch: boolean; russianDirect: boolean }
+  update: UpdateView | null
+}
+
+export type Reply = { ok: true; /** Чем закончилось, если итог заранее неизвестен. */ text?: string } | { ok: false; error: string; hint?: string; offerDevice?: boolean }
+
+export interface Bridge {
+  state(): Promise<AppState>
+  onState(cb: (s: AppState) => void): () => void
+  importText(text: string): Promise<Reply>
+  importClipboard(): Promise<Reply>
+  registerDevice(): Promise<Reply>
+  refresh(): Promise<Reply>
+  forget(): Promise<Reply>
+  /** id = null — выбрать лучший сервер самому. */
+  connect(id: string | null, force?: boolean): Promise<Reply>
+  disconnect(): Promise<Reply>
+  search(): Promise<Reply>
+  stopSearch(): Promise<Reply>
+  setPrefs(p: Partial<AppState['prefs']>): Promise<Reply>
+  copyReport(): Promise<Reply>
+  installUpdate(): Promise<Reply>
+  chooseUpdate(): Promise<Reply>
+  checkUpdate(): Promise<Reply>
+  dismissUpdate(): Promise<Reply>
+}
+
+export const METHODS = ['state', 'importText', 'importClipboard', 'registerDevice', 'refresh', 'forget', 'connect', 'disconnect', 'search', 'stopSearch', 'setPrefs', 'copyReport', 'installUpdate', 'chooseUpdate', 'checkUpdate', 'dismissUpdate'] as const
+export const CHANNEL = (m: string) => `tonnel:${m}`

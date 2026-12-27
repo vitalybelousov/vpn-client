@@ -1,0 +1,42 @@
+{
+  "name": "tonnel",
+  "productName": "Tonnel",
+  "version": "0.1.3",
+  "description": "VPN-клиент с постоянной проверкой серверов и автопереключением",
+  "private": true,
+  "author": "Tonnel",
+  "license": "MIT",
+  "type": "module",
+  "main": "dist/main/index.cjs",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "devDependencies": {
+    "@electron/fuses": "2.1.3",
+    "@types/node": "24.19.5",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "@types/ws": "8.18.2",
+    "@vitejs/plugin-react": "6.4.0",
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0",
+    "esbuild": "0.28.2",
+    "playwright-core": "1.66.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "resedit": "3.1.1",
+    "typescript": "7.1.2",
+    "vite": "8.4.6",
+    "vitest": "5.1.2",
+    "ws": "8.23.4",
+    "yaml": "2.9.1"
+  },
+  "scripts": {
+    "core": "node scripts/fetch-core.mjs",
+    "build": "node scripts/build.mjs",
+    "dev": "npm run core && npm run build && electron .",
+    "typecheck": "tsc -p .",
+    "test": "vitest run",
+    "dist:mac": "node scripts/fetch-core.mjs darwin-arm64 && rcodesign sign --binary-identifier tonnel-core vendor/core/darwin-arm64/tonnel-core && npm run build && electron-builder --mac dir --arm64 && node scripts/mac-cross-dmg.mjs"
+  }
+}
