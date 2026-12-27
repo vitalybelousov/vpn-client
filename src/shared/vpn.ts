@@ -22,6 +22,12 @@ export interface LogEntry {
   tone: 'info' | 'good' | 'warn' | 'bad'
 }
 
+/** Байты, прошедшие через VPN с момента подключения. */
+export interface Traffic {
+  down: number
+  up: number
+}
+
 export interface ConnectionView {
   phase: VpnPhase
   mode: VpnMode
@@ -31,6 +37,8 @@ export interface ConnectionView {
   reserves: { id: string; name: string; ms: number | null; checked: boolean }[]
   pings: Ping[]
   exit: { ip: string; country: string | null } | null
+  /** null, пока ядро не сообщило счётчики. */
+  traffic: Traffic | null
   log: LogEntry[]
 }
 

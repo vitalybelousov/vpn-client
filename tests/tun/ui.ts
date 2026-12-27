@@ -16,7 +16,7 @@ const app = process.argv[2]!, args = process.argv.slice(3)
 const shots = '/tmp/shots'
 mkdirSync(shots, { recursive: true })
 const mac = () => JSON.parse(readFileSync('/var/tmp/fakemac/state.json', 'utf8'))
-const curl = () => new Promise<string>((r) => { const p = mac().services[0].proxy.secureweb; execFile('curl', ['-sk', '--http1.1', '-m', '6', ...(p.on ? ['-x', `http://127.0.0.1:${p.port}`] : []), 'https://site.test/'], (_e, o) => r(o)) })
+const curl = (p = '/') => new Promise<string>((r) => { const x = mac().services[0].proxy.secureweb; execFile('curl', ['-sk', '--http1.1', '-m', '6', ...(x.on ? ['-x', `http://127.0.0.1:${x.port}`] : []), `https://site.test${p}`], { maxBuffer: 1 << 26 }, (_e, o) => r(o)) })
 // Игрушечное приложение, которое обновится вместо настоящего.
 const lab = mkdtempSync(path.join(os.tmpdir(), 'обн '))
 const target = path.join(lab, 'Программы', 'Tonnel.app'), box = path.join(lab, 'Tonnel'), profile = path.join(lab, 'проф')
@@ -31,6 +31,8 @@ page.on('pageerror', (e) => errors.push(e.message))
 page.on('console', (m) => m.type() === 'error' && errors.push(m.text()))
 const shot = async (n: string, dark = false) => { await page.emulateMedia({ colorScheme: dark ? 'dark' : 'light' }); await page.waitForTimeout(150); await page.screenshot({ path: path.join(shots, `${n}.png`) }) }
 const has = (sel: string, text: string, timeout = 30_000) => page.waitForFunction(([s, t]) => document.querySelector(s!)?.textContent?.includes(t!), [sel, text], { timeout })
+/** Строкам о подключении хватает места: ничего не обрезано и не прокручивается. */
+const fits = async () => assert.equal(await page.evaluate(() => { return Math.max(...['.panel', '.live'].map((s) => { const l = document.querySelector(s)!; return l.scrollHeight - l.clientHeight })) }), 0, 'строки о подключении не помещаются')
 const step = (t: string) => console.log(`✓ ${t}`)
 try {
   await page.waitForSelector('.welcome'); await shot('c0-welcome')
@@ -38,7 +40,7 @@ try {
   await page.fill('#source', 'https://sub.test/sub'); await page.keyboard.press('Enter'); await page.waitForSelector('.row'); assert.equal(await page.locator('.row').count(), 4); await has('.plan', 'ещё 18 дней'); assert.match((await page.innerText('.plan')).replace(/\s/g, ' '), /Осталось 62 ГБ из 100 ГБ.*Трафик обновится.*Сайт провайдера/); await shot('c2-off'); step('подписка добавлена, остаток и срок видны')
   // Раньше до самого конца подбора у всех строк стояло «не проверен».
   await page.click('text=Найти лучший'); await has('.progress', 'минуту', 60_000); await page.waitForTimeout(800); assert.equal(await page.locator('.row', { hasText: 'не проверен' }).count(), 0); assert.equal(await page.locator('.row .ms small').count(), 4); await shot('c4-live'); await page.click('text=Остановить'); await page.waitForSelector('.progress', { state: 'detached' }); assert.equal(await page.locator('.row .ms small').count(), 4); step('результаты видны прямо во время проверки и остаются после остановки')
-  await page.click('.main'); await has('.status', 'Подключено'); await has('.live', 'Нидерланды'); await page.waitForTimeout(6000); await shot('c3-on'); await shot('c3-on-dark', true); assert.match(await curl(), /^198\.51\.100\.2/); step('подключение одной кнопкой')
+  await page.click('.main'); await has('.status', 'Подключено'); await has('.live', 'Нидерланды'); await curl('/big'); await page.waitForTimeout(12_000); assert.match(await page.innerText('.live dl'), /средний \d+, макс\. \d+ мс[\s\S]*\d+ мс (почти )?(ровно|скачет)[\s\S]*↓ 20\sМБ/); await shot('c3-on'); await fits(); await shot('c3-on-dark', true); await page.setViewportSize({ width: 860, height: 600 }); await shot('c3-on-small'); await fits(); await page.setViewportSize({ width: 960, height: 680 }); assert.match(await curl(), /^198\.51\.100\.2/); step('подключение одной кнопкой')
   // Обновление подписки не должно рвать открытые соединения: пока серверы те же, ядро остаётся тем же.
   const cores = () => new Promise<string>((r) => execFile('pgrep', ['-f', 'tonnel-core run'], (_e, o) => r(o)))
   const before = await cores(); assert.ok(before)
@@ -52,7 +54,7 @@ try {
   await page.click('.main'); await has('.status', 'VPN выключен'); assert.equal(mac().services[0].proxy.secureweb.on, false); step('отключение вернуло настройки')
   await page.click('text=Весь трафик и игры'); await page.click('.main'); await has('.status', 'Подключено'); await page.waitForTimeout(2500); await shot('c9-tun'); step('режим «весь трафик»')
   await world('/internet-off'); await has('.status', 'Нет интернета'); await shot('c10-offline'); await world('/internet-on'); await has('.status', 'Подключено'); step('пропавший интернет вернулся')
-  await page.setViewportSize({ width: 780, height: 600 }); await shot('c11-small'); const over = await page.evaluate(() => [document.documentElement.scrollWidth > innerWidth, document.querySelector('.panel')!.scrollHeight - document.querySelector('.panel')!.clientHeight]); console.log('  переполнение', over)
+  await page.setViewportSize({ width: 780, height: 600 }); await page.waitForTimeout(12_000); await shot('c11-small'); await fits(); const over = await page.evaluate(() => [document.documentElement.scrollWidth > innerWidth, document.querySelector('.panel')!.scrollHeight - document.querySelector('.panel')!.clientHeight]); console.log('  переполнение', over)
   await page.setViewportSize({ width: 960, height: 680 }); assert.ok(existsSync(box))
   // Обновление лежит в «репозитории»: сначала там пусто, потом появляется новая версия.
   const settings = async () => { await page.click('[aria-label="Настройки"]'); await page.waitForSelector('dialog[open]'); await page.click('text=Проверить обновления') }

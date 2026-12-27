@@ -118,6 +118,11 @@ export class CoreProcess extends EventEmitter<{ exit: [] }> {
     return e.access
   }
 
+  /** Номер маршрута в настройках ядра. */
+  tag(id: string): number {
+    return this.#entries.get(id)!.tag
+  }
+
   get ports() {
     return [...this.#entries.values()].map((e) => e.access.port)
   }

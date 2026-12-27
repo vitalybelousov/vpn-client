@@ -8,6 +8,8 @@ export const TUN_GATEWAY = '172.19.0.1'
 export const TUN_LOCAL = '172.19.0.2'
 /** Служебный маршрут мимо VPN: по нему видно, есть ли интернет вообще. */
 export const DIRECT_ID = 'direct'
+/** Служебный маршрут к счётчикам самого ядра. Наружу не ведёт. */
+export const STATS_ID = 'stats'
 
 export interface LocalPorts {
   /** Вход для системного прокси. Без пароля: macOS не умеет хранить его для системных настроек. */
@@ -67,15 +69,20 @@ export const directOutbound = (iface: string | null): Outbound => ({
   ...(iface ? { streamSettings: { sockopt: { interface: iface } } } : {}),
 })
 
+/** Выход к счётчикам создаёт само ядро, поэтому описывать его не нужно: важен только номер маршрута. */
+export const statsOutbound = (): Outbound => ({ protocol: 'metrics', settings: {} })
+
 /**
  * Одно ядро на подключение. Внутри: общий вход для трафика и по одному закрытому паролем входу
  * на каждый сервер, через который приложение его проверяет. Общий вход ведёт на активный сервер.
  * API управления у ядра нет: смена сервера — это перезапуск с новой конфигурацией.
+ * Счётчики трафика можно только прочитать, и вход к ним тоже закрыт паролем.
  */
 export function buildTunnelConfig(entries: CoreEntry[], p: TunnelPlan): Obj {
   const tun = p.ports.link !== undefined
   const active = `out-${entries.find((e) => e.id === p.activeId)!.tag}`
   const direct = `out-${entries.find((e) => e.id === DIRECT_ID)!.tag}`
+  const stats = entries.find((e) => e.id === STATS_ID)
   const main: Obj[] = []
   if (p.ports.http) main.push({ tag: 'main', listen: '127.0.0.1', port: p.ports.http, protocol: 'http', settings: {} })
   if (p.ports.link) {
@@ -109,6 +116,7 @@ export function buildTunnelConfig(entries: CoreEntry[], p: TunnelPlan): Obj {
 
   return {
     log: { loglevel: 'info', access: 'none', dnsLog: false },
+    ...(stats ? { stats: {}, metrics: { tag: `out-${stats.tag}` } } : {}),
     ...(tun
       ? {
           dns: {
@@ -131,11 +139,14 @@ export function buildTunnelConfig(entries: CoreEntry[], p: TunnelPlan): Obj {
     outbounds: [
       // Первый выход выбирается для трафика без правила, поэтому это заглушка, а не прямой путь.
       { tag: 'block', protocol: 'blackhole' },
-      ...entries.map((e) => ({ ...e.outbound, tag: `out-${e.tag}` })),
+      ...entries.filter((e) => e !== stats).map((e) => ({ ...e.outbound, tag: `out-${e.tag}` })),
       ...(tun ? [{ tag: 'dns', protocol: 'dns', settings: {} }] : []),
     ],
     routing: { domainStrategy: 'AsIs', rules },
-    policy: { levels: { '0': { handshake: 8, connIdle: 300, uplinkOnly: 1, downlinkOnly: 1 } } },
+    policy: {
+      levels: { '0': { handshake: 8, connIdle: 300, uplinkOnly: 1, downlinkOnly: 1 } },
+      ...(stats ? { system: { statsInboundUplink: true, statsInboundDownlink: true, statsOutboundUplink: true, statsOutboundDownlink: true } } : {}),
+    },
   }
 }
 
