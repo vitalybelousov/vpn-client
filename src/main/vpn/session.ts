@@ -113,6 +113,8 @@ export class Session {
   #dead = new Map<string, number>()
   #lock: Promise<unknown> = Promise.resolve()
   #network = ''
+  /** Замер скорости занимает весь канал. Проверки в это время идут, но по ним не судим и в историю их не пишем. */
+  #busy: AbortController | null = null
   /** Когда в последний раз проверяли запасные. Ноль: проверить при первой возможности. */
   #reservesAt = 0
   /** Адрес компьютера в сети, через которую идёт интернет. */
@@ -140,6 +142,20 @@ export class Session {
   /** Вход в активный сервер для запросов самого приложения. */
   get access(): RouteAccess | null {
     return this.connected && this.#core && this.#active ? this.#core.route(this.#active.id) : null
+  }
+
+  /**
+   * Замер скорости забивает канал, и отклик растёт не по вине сервера. Пока он идёт, медленные ответы не считаются.
+   * Если сервер замолчал совсем, замер прерывается, и дальше всё решается как обычно.
+   */
+  async whileBusy<T>(work: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    const busy = (this.#busy = new AbortController())
+    try {
+      return await work(busy.signal)
+    } finally {
+      this.#busy = null
+      this.#judgeFrom = Date.now()
+    }
   }
 
   get hosts() {
@@ -515,15 +531,23 @@ export class Session {
     if (!this.#core) await this.#exclusive(() => this.#revive())
     if (life.aborted) return
 
-    if (started - this.#reservesAt > RESERVE_EVERY) {
+    if (!this.#busy && started - this.#reservesAt > RESERVE_EVERY) {
       this.#reservesAt = started
       for (const c of this.#reserves) void this.#watches.get(c.id)?.check().then(() => this.#d.onChange())
     }
     void this.#count()
     const watch = this.#active && this.#watches.get(this.#active.id)
     if (watch) {
+      const wasBusy = this.#busy
       const r = await watch.check()
       if (life.aborted) return
+      const busy = wasBusy ?? this.#busy
+      if (busy && this.#phase === 'on') {
+        if (r.ms !== null) return
+        // Замолчал совсем. Освобождаем канал, а activeDied спросит сервер ещё раз.
+        busy.abort()
+        return void (await this.#exclusive(() => this.#activeDied()))
+      }
       // Пока шла проверка, сервер могли сменить: старый ответ больше ничего не значит.
       if (watch === this.#watches.get(this.#active!.id)) {
         this.#pings = [...this.#pings, { t: started, ms: r.ms, shaky: r.retried }].slice(-HISTORY)

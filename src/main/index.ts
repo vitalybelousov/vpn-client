@@ -464,6 +464,8 @@ function main() {
       disconnect: () => controller.disconnect(),
       search: () => controller.search('quick'),
       stopSearch: () => controller.stopSearch(),
+      measureSpeed: () => controller.measureSpeed(),
+      stopSpeed: () => controller.stopSpeed(),
       setPrefs: (p) => controller.setPrefs(p && typeof p === 'object' ? (p as Record<string, never>) : {}),
       setRest: (r) => controller.setRest(route(r) ?? 'vpn'),
       routeSites: (t, r) => controller.routeSites(text(t).slice(0, 100_000), route(r)),

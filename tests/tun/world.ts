@@ -57,7 +57,7 @@ function installShims() {
   sh(`chmod a+rx ${FAKE} ${bin}`)
 }
 
-const NAMES: Record<string, string> = { 'site.test': SITE, 'probe.test': SITE, 'whoami.test': SITE, 'game.test': SITE, 'lavka.ru': SITE, 'sub.test': SITE, 'updates.test': SITE, 'srv1.test': SERVERS[0]!, 'srv2.test': SERVERS[1]!, 'srv4.test': SERVERS[3]! }
+const NAMES: Record<string, string> = { 'site.test': SITE, 'probe.test': SITE, 'whoami.test': SITE, 'speed.test': SITE, 'game.test': SITE, 'lavka.ru': SITE, 'sub.test': SITE, 'updates.test': SITE, 'srv1.test': SERVERS[0]!, 'srv2.test': SERVERS[1]!, 'srv4.test': SERVERS[3]! }
 const log = { site: [] as { ip: string; host: string; path: string }[], dns: [] as { at: string; from: string; name: string }[], udp: [] as string[] }
 
 function answer(q: Buffer, at: string, from: string, table: Record<string, string>): Buffer {
@@ -113,7 +113,7 @@ async function main() {
   let plan = { used: 38, days: 18 }
   /** Подставной репозиторий обновлений. */
   let release: { version: string; file: Buffer } | null = null
-  const site: http.RequestListener = (req, res) => {
+  const site: http.RequestListener = async (req, res) => {
     const ip = req.socket.remoteAddress!
     log.site.push({ ip, host: String(req.headers.host), path: String(req.url) })
     if (req.url === '/generate_204') return void res.writeHead(204).end()
@@ -126,6 +126,22 @@ async function main() {
       if (release && req.url === '/repo/latest.json') return void res.end(JSON.stringify({ version: release.version }))
       if (release && req.url === `/repo/Tonnel-${release.version}.tonnelupdate`) return void res.end(release.file)
       return void res.writeHead(404).end('404: Not Found')
+    }
+    // Сервис замера скорости: 16 Мбит/с на соединение, чтобы замер шёл несколько секунд, как у людей.
+    const speed = /^\/__(down|up)\?bytes=(\d+)$/.exec(req.url!)
+    if (speed) {
+      const bytes = Number(speed[2]), step = 100_000
+      if (speed[1] === 'up') {
+        for await (const _ of req);
+        await new Promise((r) => setTimeout(r, bytes / 1000))
+        return void res.end('ok')
+      }
+      res.writeHead(200, { 'Content-Length': bytes })
+      for (let sent = 0; sent < bytes && !res.destroyed; sent += step) {
+        res.write(Buffer.alloc(Math.min(step, bytes - sent), 7))
+        await new Promise((r) => setTimeout(r, 50))
+      }
+      return void res.end()
     }
     if (req.url === '/big') return void res.end(Buffer.alloc(20 << 20, 7))
     res.end(ip)

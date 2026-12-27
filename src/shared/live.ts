@@ -34,3 +34,6 @@ export function pingStats(pings: Ping[]): PingStats | null {
 }
 
 export const jitterWord = (ms: number) => (ms <= 10 ? 'ровно' : ms <= 30 ? 'почти ровно' : ms <= 60 ? 'скачет' : 'сильно скачет')
+
+/** Скорость для показа: дробная часть важна, только пока число маленькое. */
+export const megabits = (v: number | null) => (v === null ? '—' : v < 0.1 ? 'меньше 0,1' : new Intl.NumberFormat('ru-RU', { maximumFractionDigits: v < 10 ? 1 : 0 }).format(v))

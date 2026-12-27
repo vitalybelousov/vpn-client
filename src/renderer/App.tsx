@@ -43,7 +43,7 @@ export function App() {
   return (
     <div className="app">
       {badge}
-      <Panel state={state} onConnect={(force) => void act(api.connect(null, force))} onDisconnect={() => void act(state.search?.kind === 'scan' ? api.stopSearch() : api.disconnect())} onMode={(mode) => void act(api.setPrefs({ mode }))} onLog={() => setDialog('log')} onSplit={() => setDialog('split')} onRelease={() => void act(api.release(), 'Защита снята')} />
+      <Panel state={state} onConnect={(force) => void act(api.connect(null, force))} onDisconnect={() => void act(state.search?.kind === 'scan' ? api.stopSearch() : api.disconnect())} onMode={(mode) => void act(api.setPrefs({ mode }))} onLog={() => setDialog('log')} onSplit={() => setDialog('split')} onRelease={() => void act(api.release(), 'Защита снята')} onSpeed={(on) => void act(on ? api.measureSpeed() : api.stopSpeed())} />
       <Servers state={state} onPick={(id) => void act(api.connect(id))} onSearch={() => void act(api.search())} onStopSearch={() => void act(api.stopSearch())} onRefresh={() => void act(api.refresh(), 'Подписка обновлена')} onProvider={() => void act(api.openProvider())} onSettings={() => setDialog('settings')} onUpdate={() => void api.installUpdate()} onDismissUpdate={() => void act(api.dismissUpdate())} />
       {dialog === 'settings' && (
         <Dialog title="Настройки" onClose={() => setDialog(null)}>
