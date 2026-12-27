@@ -33,20 +33,25 @@ export interface CoreEntry extends CoreRoute {
 
 const token = () => randomBytes(16).toString('hex')
 
-/** Резервирует свободные порты на loopback. Держим их открытыми до конца подбора, чтобы не получить повтор. */
-export async function reservePorts(count: number): Promise<number[]> {
+/**
+ * Резервирует свободные порты на loopback. Держим их открытыми до конца подбора, чтобы не получить повтор.
+ * Порты из avoid не отдаём, даже если сейчас они свободны.
+ */
+export async function reservePorts(count: number, avoid: readonly number[] = []): Promise<number[]> {
   const servers: Server[] = []
+  const ports: number[] = []
   try {
-    for (let i = 0; i < count; i++) {
-      servers.push(
-        await new Promise<Server>((resolve, reject) => {
-          const s = createServer()
-          s.once('error', reject)
-          s.listen({ host: '127.0.0.1', port: 0, exclusive: true }, () => resolve(s))
-        }),
-      )
+    while (ports.length < count) {
+      const server = await new Promise<Server>((resolve, reject) => {
+        const s = createServer()
+        s.once('error', reject)
+        s.listen({ host: '127.0.0.1', port: 0, exclusive: true }, () => resolve(s))
+      })
+      servers.push(server)
+      const { port } = server.address() as { port: number }
+      if (!avoid.includes(port)) ports.push(port)
     }
-    return servers.map((s) => (s.address() as { port: number }).port)
+    return ports
   } finally {
     await Promise.all(servers.map((s) => new Promise((r) => s.close(r))))
   }
@@ -90,6 +95,7 @@ export class CoreStartError extends Error {}
 export class CoreProcess extends EventEmitter<{ exit: [] }> {
   #binary: string
   #build: (entries: CoreEntry[]) => Record<string, unknown>
+  #avoid: readonly number[]
   #child: ChildProcess | null = null
   #dir: string | null = null
   #entries = new Map<string, CoreEntry>()
@@ -98,8 +104,13 @@ export class CoreProcess extends EventEmitter<{ exit: [] }> {
   #errors = new Map<string, CoreError & { at: number }>()
   #stopping = false
 
-  constructor(binary: string, build: (entries: CoreEntry[]) => Record<string, unknown> = buildCoreConfig) {
+  /**
+   * avoid: порты общего входа. Пока ядро перезапускается, такой порт свободен, и система может выдать его под проверку
+   * сервера. Ядро ставит SO_REUSEPORT, поэтому запустится без ошибки, а соединения разойдутся по двум входам.
+   */
+  constructor(binary: string, build: (entries: CoreEntry[]) => Record<string, unknown> = buildCoreConfig, avoid: readonly number[] = []) {
     super()
+    this.#avoid = avoid
     this.#binary = binary
     this.#build = build
   }
@@ -139,7 +150,7 @@ export class CoreProcess extends EventEmitter<{ exit: [] }> {
     // Порт могли занять между подбором и запуском, поэтому берём новые и пробуем снова.
     for (let attempt = 0; attempt < 3; attempt++) {
       if (this.#stopping) throw new CoreStartError('Запуск отменён')
-      const ports = await reservePorts(routes.length)
+      const ports = await reservePorts(routes.length, this.#avoid)
       this.#entries.clear()
       this.#byTag.clear()
       routes.forEach((r, i) => {

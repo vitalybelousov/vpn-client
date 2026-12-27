@@ -525,7 +525,7 @@ export class Controller {
     const settings: Settings = { ...DEFAULT_SETTINGS, thresholdMs: 800, concurrency: 16, maxRps: 40, connectTimeoutMs: 3000, httpsUrl: this.#endpoint.url.href, ...this.#o.test?.timing }
     const hosts = this.#session.hosts
     const iface = this.#session.bindTo
-    const core = new CoreProcess(this.#o.coreBinary, (entries) => ({ ...buildCoreConfig(entries), ...(iface ? { dns: { hosts, servers: ['localhost'] } } : {}) }))
+    const core = new CoreProcess(this.#o.coreBinary, (entries) => ({ ...buildCoreConfig(entries), ...(iface ? { dns: { hosts, servers: ['localhost'] } } : {}) }), this.#session.mainPorts)
     try {
       for (const e of list) Object.assign(e.state, { status: 'idle', statusDetail: undefined, screening: null, series: null })
       await core.start(list.map((e) => ({ id: e.id, outbound: bindOutbound(e.outbound, iface) })))
