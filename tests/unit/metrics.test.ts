@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { computeMetrics, exclusionReason, jitter, p95, rank, screeningVerdict } from '../../src/shared/metrics.ts'
+import { computeMetrics, exclusionReason, isSteady, jitter, jumpRuns, p95, rank, screeningVerdict } from '../../src/shared/metrics.ts'
 import type { NodeView, Probe, ProbeStatus, Series } from '../../src/shared/types.ts'
 
 type P = number | 'timeout' | 'error' | 'endpoint'
@@ -80,6 +80,20 @@ test('стабильность важнее отклика, но в баланс
   expect(order(['ближний с потерями', wave(40, [20, 60, 100])], ['далёкий', wave(260)], ['ровный', wave(110)])).toEqual(['ровный', 'ближний с потерями', 'далёкий'])
   // При одинаковой ровности решает отклик.
   expect(order(['дальше', wave(110)], ['ближе', wave(60)])).toEqual(['ближе', 'дальше'])
+})
+
+test('одиночный большой скачок прощается, повторные стоят дорого', () => {
+  const at = (jumps: number[]) => computeMetrics(probes(Array.from({ length: 130 }, (_, i) => (jumps.includes(i) ? 478 : 58))), 130, 400)
+  expect(at([50])).toMatchObject({ jumps: 1, score: 58, jitter: 0 })
+  expect(isSteady(at([50]))).toBe(true)
+  // P95 таких скачков не видит: их меньше пяти процентов.
+  const many = at([20, 40, 60, 80, 100])
+  expect(many).toMatchObject({ jumps: 5, p95: 58 })
+  expect(many.score!).toBeGreaterThan(58 + 200)
+  expect(isSteady(many)).toBe(false)
+  // Плохие ответы подряд — один скачок, потерянный ответ его не делит.
+  expect(jumpRuns([50, 300, 310, null, 300, 50, 400], 50)).toEqual([[1, 2, 4], [6]])
+  expect(jumpRuns([50, 150, 150], 50)).toEqual([])
 })
 
 test('оценка не ниже P95, иначе досрочный отсев выбрасывал бы лучших', () => {

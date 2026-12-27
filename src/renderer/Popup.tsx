@@ -3,7 +3,7 @@ import { jitterWord, pingStats } from '../shared/live.ts'
 import { nameList } from '../shared/split.ts'
 import type { AppState, Bridge, Reply } from '../shared/vpn.ts'
 import { Confirm } from './Confirm.tsx'
-import { TITLE } from './Panel.tsx'
+import { Offer, TITLE } from './Panel.tsx'
 import { Portal } from './Portal.tsx'
 import { Bars, STAGE, steadiness } from './Servers.tsx'
 
@@ -75,7 +75,8 @@ export function Popup() {
   const best = state.servers.filter((x) => x.place !== null).slice(0, BEST)
   const last = c.pings.findLast((p) => !p.switched)
   const jitter = pingStats(c.pings)?.jitter ?? null
-  const note = !s && state.searchNote && (state.searchNote.bad || (state.searchNote.bestId && state.searchNote.bestId !== activeId)) ? state.searchNote : null
+  // Предложение переключиться свежее итога подбора, двух советов сразу не даём.
+  const note = !s && !c.advice && state.searchNote && (state.searchNote.bad || (state.searchNote.bestId && state.searchNote.bestId !== activeId)) ? state.searchNote : null
   const trouble = error ?? (off ? c.error?.text : null)
   const line = !state.source ? 'Подписка ещё не добавлена'
     : c.server ? c.server.name
@@ -107,6 +108,7 @@ export function Popup() {
             </div>
           )
           : <button className="main" disabled={c.phase === 'stopping'} onClick={() => (warn ? setAsked(true) : void act(scanning ? api.stopSearch() : api.disconnect()))}>{c.phase === 'starting' || scanning ? 'Отменить' : c.phase === 'stopping' ? 'Отключаюсь…' : 'Отключить'}</button>}
+        {c.advice && !asked && <Offer advice={c.advice} onSwitch={(id) => void act(api.connect(id))} onDismiss={() => void act(api.dismissAdvice())} />}
         {held && <Confirm label="Снять защиту" sure="Показать настоящий адрес?" onYes={() => void act(api.release())} />}
         {trouble && (
           <div className="trouble" role="alert">
