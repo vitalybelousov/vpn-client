@@ -95,6 +95,18 @@ export interface SearchView {
   total: number
 }
 
+/** Замер скорости интернета. Пока его не запускали или сменился сервер, вместо него null. */
+export interface SpeedView {
+  stage: 'down' | 'up' | 'done' | 'failed'
+  /** Мбит/с. null, пока судить рано или измерить не удалось. */
+  down: number | null
+  up: number | null
+  /** Доля замера от 0 до 1. */
+  progress: number
+  at: number
+  error: string | null
+}
+
 export interface UpdateView {
   /** null, если открыть удалось только ошибку: файл не подошёл. */
   version: string | null
@@ -113,6 +125,7 @@ export interface AppState {
   search: SearchView | null
   /** Чем закончился последний подбор. */
   searchNote: { text: string; bad: boolean; bestId?: string } | null
+  speed: SpeedView | null
   prefs: { mode: VpnMode; autoSwitch: boolean; russianDirect: boolean; split: Split }
   update: UpdateView | null
 }
@@ -136,6 +149,9 @@ export interface Bridge {
   dismissAdvice(): Promise<Reply>
   search(): Promise<Reply>
   stopSearch(): Promise<Reply>
+  /** Измеряет скорость: через текущий сервер, а если VPN выключен, то без него. */
+  measureSpeed(): Promise<Reply>
+  stopSpeed(): Promise<Reply>
   setPrefs(p: Partial<Omit<AppState['prefs'], 'split'>>): Promise<Reply>
   /** Куда идёт всё, для чего нет своего правила. */
   setRest(route: Route): Promise<Reply>
@@ -162,5 +178,5 @@ export interface Bridge {
   quit(): Promise<Reply>
 }
 
-export const METHODS = ['state', 'importText', 'importClipboard', 'registerDevice', 'refresh', 'openProvider', 'forget', 'connect', 'disconnect', 'dismissAdvice', 'search', 'stopSearch', 'setPrefs', 'setRest', 'routeSites', 'routeApp', 'installedApps', 'chooseApp', 'reconnect', 'release', 'copyReport', 'installUpdate', 'chooseUpdate', 'checkUpdate', 'dismissUpdate', 'openWindow', 'closePopup', 'resizePopup', 'quit'] as const
+export const METHODS = ['state', 'importText', 'importClipboard', 'registerDevice', 'refresh', 'openProvider', 'forget', 'connect', 'disconnect', 'dismissAdvice', 'search', 'stopSearch', 'measureSpeed', 'stopSpeed', 'setPrefs', 'setRest', 'routeSites', 'routeApp', 'installedApps', 'chooseApp', 'reconnect', 'release', 'copyReport', 'installUpdate', 'chooseUpdate', 'checkUpdate', 'dismissUpdate', 'openWindow', 'closePopup', 'resizePopup', 'quit'] as const
 export const CHANNEL = (m: string) => `tonnel:${m}`

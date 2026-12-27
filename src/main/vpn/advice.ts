@@ -59,6 +59,8 @@ const cost = (h: Health) => h.median + 30 * h.jumps + 40 * h.lost
 export function advise(active: Health | null, tested: number | null, reserves: { id: string; health: Health | null }[], current: Advice | null = null): Advice | null {
   const why = active && troubleOf(active, tested, current !== null)
   if (!why) return null
+  // Предложенный сервер ещё не успели рассмотреть заново: решать рано.
+  if (current && reserves.some((r) => r.id === current.id && !r.health)) return { ...current, why }
   const known = reserves.flatMap((r) => (r.health ? [{ id: r.id, h: r.health }] : []))
   // Одну вторую попытку запасному прощаем: между редкими проверками его соединение могла закрыть и сама точка.
   const even = known.filter((r) => !r.h.jumps && r.h.lost <= 1)

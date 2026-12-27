@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import { countriesOf, countryList } from '../shared/filter.ts'
 import { spread, STEADY_SPREAD } from '../shared/metrics.ts'
 import { expireLine, plural, refillLine, trafficLeft, trafficLine } from '../shared/plan.ts'
 import type { AppState, QualityView, ServerView, UpdateView } from '../shared/vpn.ts'
@@ -24,6 +25,9 @@ export function steadiness(q: QualityView): { level: number; text: string } | nu
   return s <= 12 ? { level: 4, text: 'ровно' } : s <= STEADY_SPREAD ? { level: 3, text: 'почти ровно' } : s <= 90 ? { level: 2, text: 'скачет' } : { level: 1, text: 'сильно скачет' }
 }
 
+/** Ровно то, что в списке подписано словом «ровно». */
+const isSteady = (s: ServerView) => !!s.quality?.ok && steadiness(s.quality)?.level === 4
+
 const hint = (q: QualityView, failed: boolean) =>
   [
     failed ? 'Недавно подвёл во время работы, поэтому сутки стоит ниже' : null,
@@ -48,14 +52,21 @@ interface Props {
 
 export function Servers({ state, onPick, onSearch, onStopSearch, onRefresh, onProvider, onSettings, onUpdate, onDismissUpdate }: Props) {
   const [query, setQuery] = useState('')
+  const [picked, setCountry] = useState('')
+  const [steadyOnly, setSteadyOnly] = useState(false)
   const src = state.source!
   const busy = ['starting', 'switching', 'stopping'].includes(state.connection.phase)
   const activeId = state.connection.phase === 'off' ? null : (state.connection.server?.id ?? null)
   const reserves = new Set(state.connection.reserves.map((r) => r.id))
+  const countries = useMemo(() => countryList(state.servers), [state.servers])
+  // Страна могла пропасть вместе с обновлением подписки.
+  const country = countries.some((c) => c.name === picked) ? picked : ''
+  // Фильтры меняют только показ: подбор и запасные серверы о них не знают.
   const list = useMemo(() => {
     const q = query.trim().toLocaleLowerCase('ru')
-    return q ? state.servers.filter((s) => s.name.toLocaleLowerCase('ru').includes(q)) : state.servers
-  }, [state.servers, query])
+    return state.servers.filter((s) => (!q || s.name.toLocaleLowerCase('ru').includes(q)) && (!country || countriesOf(s.name).some((c) => c.name === country)) && (!steadyOnly || isSteady(s)))
+  }, [state.servers, query, country, steadyOnly])
+  const filtered = country !== '' || steadyOnly
   const s = state.search
   const n = state.servers.length
   return (
@@ -78,6 +89,16 @@ export function Servers({ state, onPick, onSearch, onStopSearch, onRefresh, onPr
         <label className="find"><Search /><input type="search" placeholder="Найти сервер" aria-label="Найти сервер" value={query} onChange={(e) => setQuery(e.target.value)} /></label>
         {s ? <button onClick={onStopSearch}>Остановить</button> : <button className="primary" onClick={onSearch} title="Проверит все серверы и сравнит пять лучших не меньше минуты. Подключение при этом не прервётся">Найти лучший</button>}
       </div>
+      <div className="filters">
+        {countries.length > 0 && (
+          <select aria-label="Страна" value={country} onChange={(e) => setCountry(e.target.value)}>
+            <option value="">Все страны</option>
+            {countries.map((c) => <option key={c.name} value={c.name}>{c.flag} {c.name} ({c.count})</option>)}
+          </select>
+        )}
+        <label className="switch"><input type="checkbox" role="switch" checked={steadyOnly} onChange={(e) => setSteadyOnly(e.target.checked)} />Только ровные</label>
+        {filtered && <span className="dim" role="status">{list.length} из {n}</span>}
+      </div>
       {s ? (
         <div className="progress" role="status">
           <span>{STAGE[s.stage]}{s.stage === 'screening' || s.stage === 'short' ? `: ${s.done} из ${s.total}` : ''}</span><progress max={1} value={s.stage === 'preparing' ? undefined : s.progress} /><span className="dim">{s.etaMs !== null ? eta(s.etaMs) : ''}</span>
@@ -93,6 +114,11 @@ export function Servers({ state, onPick, onSearch, onStopSearch, onRefresh, onPr
         <ul>
           {list.map((x) => <Row key={x.id} s={x} active={x.id === activeId} reserve={reserves.has(x.id)} disabled={busy} connected={activeId !== null} onPick={onPick} />)}
         </ul>
+      ) : filtered ? (
+        <div className="empty">
+          <p>{steadyOnly && !state.servers.some((x) => x.quality) ? 'Серверы ещё не проверены. Нажмите «Найти лучший»' : 'Таких серверов сейчас нет'}</p>
+          <button onClick={() => { setQuery(''); setCountry(''); setSteadyOnly(false) }}>Показать все</button>
+        </div>
       ) : <p className="empty">По запросу «{query.trim()}» ничего не найдено</p>}
     </section>
   )

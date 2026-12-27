@@ -60,5 +60,6 @@ test('предложение не мигает, но уходит, когда с
   const now = { id: 'a', why: 'rough' as const }
   expect(advise(h(60, 2), 60, [r('a', h(80)), r('b', h(70))], now)).toEqual(now)
   expect(advise(h(60, 1), 60, [r('a', h(80))], now)).toBeNull()
+  expect(advise(h(60, 6), 60, [r('a', null), r('b', h(70))], now)).toEqual(now)
   expect(advise(h(60, 6), 60, [r('a', h(80, 1)), r('b', h(90)), r('c', h(95))], now)).toEqual({ id: 'b', why: 'rough' })
 })

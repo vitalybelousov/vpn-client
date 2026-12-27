@@ -3,7 +3,7 @@ import { computeMetrics, exclusionReason, isSteady, LOSS_MS, screeningVerdict, s
 import { DEFAULT_SETTINGS, type Settings } from '../shared/types.ts'
 import { planWarnings, type PlanView } from '../shared/plan.ts'
 import { guarded, type AppChoice, type InstalledApp, type Route, type Split } from '../shared/split.ts'
-import type { AppState, Reply, SearchView, ServerView, UpdateView } from '../shared/vpn.ts'
+import type { AppState, Reply, SearchView, ServerView, SpeedView, UpdateView } from '../shared/vpn.ts'
 import { buildCoreConfig, CoreProcess, CoreStartError, findRejectedRoutes } from './core/coreProcess.ts'
 import { Runner, type NodeState } from './engine/runner.ts'
 import type { DeviceRegistry } from './import/device.ts'
@@ -18,6 +18,7 @@ import { servicesWithTunnelDns } from './mac/network.ts'
 import { q, run } from './mac/shell.ts'
 import { runAsAdmin } from './mac/tun.ts'
 import { HttpRoute } from './probe/httpRoute.ts'
+import { measureSpeed, SpeedError, type SpeedLimits } from './probe/speed.ts'
 import { parseEndpoint, type Endpoint } from './probe/tunnel.ts'
 import type { Prefs, Quality, Secrets, Store } from './store.ts'
 import { bindOutbound } from './vpn/config.ts'
@@ -41,13 +42,15 @@ export interface ControllerOptions {
   ownApp?: string | null
   updater?: { view(): UpdateView | null }
   /** Подмены для локального стенда. */
-  test?: { ca: string[]; probeUrl: string; internetUrl: string; whoamiUrl: string; upstreamDns?: string[]; finalMs?: number; adviceMs?: number; timing?: Partial<Settings>; appDirs?: string[] }
+  test?: { ca: string[]; probeUrl: string; internetUrl: string; whoamiUrl: string; speedUrl?: string; speedLimits?: Partial<SpeedLimits>; upstreamDns?: string[]; finalMs?: number; adviceMs?: number; timing?: Partial<Settings>; appDirs?: string[] }
   onState(s: AppState): void
   notify(text: string): void
 }
 
 const PROBE_URL = 'https://www.gstatic.com/generate_204'
 const WHOAMI_URL = 'https://www.cloudflare.com/cdn-cgi/trace'
+/** Сервис замера скорости. Обращаемся к нему только по нажатию кнопки. */
+const SPEED_URL = 'https://speed.cloudflare.com/'
 /** Публичные DNS-серверы трёх разных компаний. Нужны, только когда замолчали все серверы VPN. */
 const INTERNET_URLS = ['https://77.88.8.8/', 'https://1.1.1.1/', 'https://8.8.8.8/']
 const STALE_MS = 12 * 3600_000
@@ -76,12 +79,15 @@ export class Controller {
   #preparing: 'scan' | 'quick' | null = null
   #searchNote: AppState['searchNote'] = null
   #cancelSearch = false
+  /** Замер скорости и то, через какой сервер он шёл: после смены сервера прежние цифры ни о чём не говорят. */
+  #speed: { view: SpeedView; via: string | null; stop: AbortController; done: Promise<void> } | null = null
   #counter = 0
   #timer: NodeJS.Timeout | null = null
   #clock: NodeJS.Timeout | null = null
   /** Когда в последний раз пробовали обновить подписку, удачно или нет. */
   #triedAt = 0
   #endpoint: Endpoint
+  #speedEndpoint: Endpoint
   #apps = new Map<string, InstalledApp>()
 
   constructor(o: ControllerOptions) {
@@ -89,6 +95,7 @@ export class Controller {
     this.#prefs = o.store.loadPrefs()
     const ep = (url: string) => Object.assign(parseEndpoint(url, 'https'), { ca: trustedRoots(o.test?.ca) })
     this.#endpoint = ep(o.test?.probeUrl ?? PROBE_URL)
+    this.#speedEndpoint = ep(o.test?.speedUrl ?? SPEED_URL)
     this.#session = new Session({
       coreBinary: o.coreBinary,
       coreSha256: o.coreSha256,
@@ -369,6 +376,7 @@ export class Controller {
   // ───────────── подключение ─────────────
 
   async connect(id: string | null, force = false): Promise<Reply> {
+    if (id || !this.#session.connected) await this.stopSpeed()
     if (this.#session.connected) {
       if (!id) return { ok: true }
       await this.#session.switchTo(id)
@@ -401,6 +409,7 @@ export class Controller {
   }
 
   async disconnect(): Promise<Reply> {
+    await this.stopSpeed()
     await this.#session.disconnect()
     return { ok: true }
   }
@@ -506,6 +515,8 @@ export class Controller {
   async search(kind: 'scan' | 'quick' = 'quick'): Promise<Reply> {
     if (this.#search || this.#preparing) return { ok: false, error: 'Подбор уже идёт' }
     if (!this.#entries.size) return { ok: false, error: 'Сначала добавьте подписку' }
+    // Замер занимает весь канал, и серверы показались бы хуже, чем они есть.
+    if (this.#measuring) return { ok: false, error: 'Сначала дождитесь конца замера скорости' }
     this.#cancelSearch = false
     this.#searchNote = null
     this.#preparing = kind
@@ -565,6 +576,58 @@ export class Controller {
     return { ok: true }
   }
 
+  // ───────────── скорость ─────────────
+
+  get #measuring() {
+    return this.#speed !== null && ['down', 'up'].includes(this.#speed.view.stage)
+  }
+
+  async measureSpeed(): Promise<Reply> {
+    if (this.#measuring) return { ok: false, error: 'Замер уже идёт' }
+    if (this.#search || this.#preparing) return { ok: false, error: 'Сначала дождитесь конца подбора сервера' }
+    const { phase, access } = this.#session
+    if (phase !== 'off' && (phase !== 'on' || !access)) return { ok: false, error: 'Подождите, пока подключение установится' }
+    const stop = new AbortController()
+    const view: SpeedView = { stage: 'down', down: null, up: null, progress: 0, at: Date.now(), error: null }
+    const run = (this.#speed = { view, via: this.#session.view().server?.id ?? null, stop, done: Promise.resolve() })
+    const set = (v: Partial<SpeedView>) => {
+      Object.assign(view, v)
+      this.#touch()
+    }
+    const work = async (busy: AbortSignal) => {
+      try {
+        const r = await measureSpeed({
+          access, endpoint: this.#speedEndpoint, signal: AbortSignal.any([stop.signal, busy]), limits: this.#o.test?.speedLimits,
+          onProgress: (p) => set({ stage: p.stage, progress: p.progress, ...(p.mbps === null ? {} : { [p.stage]: p.mbps }) }),
+        })
+        set({ stage: 'done', ...r, progress: 1, at: Date.now() })
+      } catch (e) {
+        // Остановил человек: возвращаемся к кнопке, будто и не начинали.
+        if (stop.signal.aborted) this.#speed = this.#speed === run ? null : this.#speed
+        else set({ stage: 'failed', down: null, up: null, at: Date.now(), error: this.#speedProblem(e, access !== null) })
+      }
+    }
+    run.done = access ? this.#session.whileBusy(work) : work(stop.signal)
+    this.#touch()
+    await run.done
+    this.#touch()
+    return { ok: true }
+  }
+
+  #speedProblem(e: unknown, vpn: boolean): string {
+    if (e instanceof SpeedError && e.kind === 'limit') return 'Сервис замера просит подождать. Повторите позже'
+    return vpn ? 'Измерить не удалось. Повторите или выберите другой сервер' : 'Без VPN измерить не удалось: сервис замера не отвечает. Включите VPN и повторите'
+  }
+
+  async stopSpeed(): Promise<Reply> {
+    if (this.#measuring) {
+      const { stop, done } = this.#speed!
+      stop.abort()
+      await done
+    }
+    return { ok: true }
+  }
+
   /** Что известно о сервере по идущей или только что законченной проверке. Во время серии показатели растут вместе с ней. */
   #measured(e: Entry, at: number): Quality | null {
     const { series: s, screening, status } = e.state
@@ -614,6 +677,7 @@ export class Controller {
   async shutdown(keepGuard = false) {
     this.#cancelSearch = true
     this.#runner?.stop()
+    await this.stopSpeed()
     await Promise.all([this.#session.disconnect(keepGuard), this.#search?.done.catch(() => {})])
     await this.#search?.core.stop()
     if (this.#timer) clearTimeout(this.#timer)
@@ -687,6 +751,7 @@ export class Controller {
       connection: this.#session.view(),
       search: this.#searchView(),
       searchNote: this.#searchNote,
+      speed: this.#speed && this.#speed.via === (this.#session.view().server?.id ?? null) ? this.#speed.view : null,
       prefs: this.#prefs,
       update: this.#o.updater?.view() ?? null,
     })

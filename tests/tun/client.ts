@@ -55,7 +55,7 @@ export async function app(dir = mkdtempSync(path.join(os.tmpdir(), 'тест к�
   const guard = new Guard(dir)
   const c = new Controller({
     coreBinary: CORE, coreSha256, version: 'тест', testMode: true, store: new Store(dir, cipher), guard, hold: new Hold(dir), device: new DeviceRegistry(path.join(dir, 'device.json')),
-    test: { ca: [info.ca], probeUrl: 'https://probe.test/generate_204', internetUrl: 'https://198.51.100.10/', whoamiUrl: 'https://whoami.test/cdn-cgi/trace', upstreamDns: ['tcp://198.51.100.53'], finalMs: 3000, ...more, timing: { intervalMs: 100, samples: 30 } },
+    test: { ca: [info.ca], probeUrl: 'https://probe.test/generate_204', internetUrl: 'https://198.51.100.10/', whoamiUrl: 'https://whoami.test/cdn-cgi/trace', speedUrl: 'https://speed.test/', upstreamDns: ['tcp://198.51.100.53'], finalMs: 3000, ...more, timing: { intervalMs: 100, samples: 30 } },
     onState: (s) => (state = s), notify: (t) => notes.push(t),
   })
   await c.start()
@@ -126,6 +126,20 @@ try {
       const last = (c: App['c']) => { const l = c.state().servers; assert.deepEqual(l.map((s) => s.failed), [false, false, false, true]); assert.equal(l[3]!.name, NL); assert.equal(l[3]!.quality?.tier, 'final') }
       await a.c.search(); last(a.c); assert.notEqual(a.c.state().searchNote!.bestId, a.id(NL)); await a.c.shutdown()
       const b = await app(a.dir); last(b.c); await b.c.shutdown()
+    })
+    await test(`${mode}: скорость измеряется через сервер, а без VPN напрямую`, async () => {
+      const a = await connect(mode); const speed = () => a.c.state().speed, asked = async () => { const l = (await world('/log')).site.filter((r: any) => r.path.startsWith('/__')); return { ips: [...new Set(l.map((r: any) => r.ip))], kinds: new Set(l.map((r: any) => r.path.slice(3, 5))).size } }
+      await a.until(() => a.con().pings.length > 2); const before = a.con().pings.length
+      const done = a.c.measureSpeed(); await a.until(() => (speed()?.down ?? 0) > 0); assert.equal((await a.c.search()).ok, false); assert.equal((await a.c.measureSpeed()).ok, false); await done
+      assert.equal(speed()!.stage, 'done', JSON.stringify(speed())); assert.ok(speed()!.down! > 35 && speed()!.down! < 80, `скачивание ${speed()!.down}`); assert.ok(speed()!.up! > 0)
+      assert.deepEqual(await asked(), { ips: [S[0]], kinds: 2 }); assert.equal(a.con().server!.name, NL); assert.ok(a.con().pings.length <= before + 2, 'проверки во время замера попали в историю')
+      await a.until(() => a.con().pings.length > before + 2); await a.c.disconnect(); assert.equal(speed(), null, 'скорость через сервер показана без VPN')
+      await world('/clear'); await a.c.measureSpeed(); assert.equal(speed()!.stage, 'done'); assert.deepEqual(await asked(), { ips: [info.me], kinds: 2 })
+      const again = a.c.measureSpeed(); await sleep(500); await a.c.stopSpeed(); await again; assert.equal(speed(), null); await a.c.shutdown()
+    })
+    await test(`${mode}: сервер умер во время замера скорости`, async () => {
+      const a = await connect(mode); await sleep(2500); const done = a.c.measureSpeed(); await sleep(1500); await world('/silent?i=0'); const t = Date.now()
+      await a.until(() => a.con().server?.name !== NL && a.con().phase === 'on', 30_000); console.log('   переключение за', ((Date.now() - t) / 1000).toFixed(1), 'с'); await done; assert.equal(a.c.state().speed, null); assert.ok(S.slice(1).includes(await see())); await a.c.shutdown()
     })
     await test(`${mode}: сервер завис молча`, async () => {
       const a = await connect(mode); await sleep(2500); await world('/silent?i=0'); const t = Date.now()
@@ -216,6 +230,11 @@ try {
   await test('скачут все серверы сразу: виновата сеть, предложения нет', async () => {
     const a = await five(); await world('/shake?i=0&on=1&all=1') // Все замирают одновременно, как при плохом Wi‑Fi.
     await sleep(85_000); assert.ok(a.con().pings.filter((p) => (p.ms ?? 0) > 150).length > 4, 'скачков не было'); assert.equal(a.con().server!.name, NL); assert.deepEqual(failed(a), []); await a.c.shutdown()
+  })
+  await test('медленные ответы во время замера скорости не вызывают предложения', async () => {
+    const a = await five(); await sleep(10_000)
+    for (let i = 0; i < 3; i++) { const done = a.c.measureSpeed(); await world('/shake?i=0&on=1'); await done; await world('/shake?i=0&on=0'); assert.equal(a.c.state().speed!.stage, 'done') }
+    await sleep(65_000); assert.equal(a.con().advice, null); assert.ok(a.con().pings.every((p) => (p.ms ?? 0) < 150), 'ответы во время замера попали в историю'); assert.equal(a.con().server!.name, NL); assert.deepEqual(failed(a), []); await a.c.shutdown()
   })
   await test('пароль не ввели: ничего не изменилось', async () => {
     writeFileSync('/var/tmp/fakemac/osascript', 'cancel'); const a = await app(); await a.c.importText(info.links.join('\n')); await a.c.setPrefs({ mode: 'tun' }); await a.c.connect(a.id(NL))
