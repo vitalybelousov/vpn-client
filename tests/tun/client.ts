@@ -149,6 +149,35 @@ try {
     const a = await connect('tun'); const n = () => execOut("pgrep -u tester -f 'tonnel-core run'")
     const pid = Number((await n()).trim().split('\n')[0]); process.kill(pid, 'SIGKILL'); await a.until(() => a.con().log.some((l) => l.text.includes('ядро перезапущено'))); await sleep(500); assert.equal(await direct('site.test'), S[0]); await a.c.shutdown()
   })
+  const root = (c: string) => execOut(`sudo -n /bin/sh -c "${c}"`)
+  const TUN_CORE = 'tonnel-core run -config /var/run/[t]onnel'
+  const has = (a: App, text: string) => a.con().log.some((l) => l.text.includes(text))
+  await test('сбой: туннель пропал на миг, приложение это заметило и дождалось его', async () => {
+    const a = await connect('tun')
+    // Не даём ядру подняться, пока приложение не посмотрит на туннель: само оно смотрит раз в две секунды и может не застать перезапуск.
+    await root(`chmod 000 /var/run/tonnel.*/tonnel-core; pkill -9 -f '${TUN_CORE}'`); await a.until(() => has(a, 'Туннель перезапускается')); await root('chmod 700 /var/run/tonnel.*/tonnel-core')
+    await a.until(() => a.con().phase === 'on'); assert.equal(await direct('site.test'), S[0]); await a.c.shutdown()
+  })
+  await test('сбой: туннель не вернулся, интернет открыт, подключиться можно снова', async () => {
+    const a = await connect('tun'); await root(`chmod 000 /var/run/tonnel.*/tonnel-core; pkill -9 -f '${TUN_CORE}'`)
+    await a.until(() => a.con().phase === 'off', 40_000); assert.match(a.con().error!.text, /Туннель закрылся/); assert.deepEqual(dnsNow(), ['192.168.77.1']); assert.equal(await direct('lavka.ru'), info.me)
+    await a.c.search(); assert.equal(a.c.state().servers.filter((x) => x.quality?.ok).length, 4, 'серверы не отвечают после сбоя')
+    await a.c.connect(a.id(NL)); assert.equal(a.con().phase, 'on', JSON.stringify(a.con().error)); assert.equal(await direct('site.test'), S[0]); await a.c.shutdown()
+  })
+  await test('сбой: ядро не запускается несколько раз подряд, потом VPN возвращается сам', async () => {
+    const a = await connect('tun'); await root(`chmod 000 ${CORE}`)
+    try { await execOut("pkill -9 -u tester -f 'tonnel-core run'"); await a.until(() => a.con().phase === 'lost'); await sleep(4000) } finally { await root(`chmod 755 ${CORE}`) }
+    await a.until(() => a.con().phase === 'on'); assert.equal(await direct('site.test'), S[0]); await a.c.shutdown()
+  })
+  await test('сбой: ядро не запускается, а человек отключается', async () => {
+    const a = await connect('tun'); await root(`chmod 000 ${CORE}`)
+    try { await execOut("pkill -9 -u tester -f 'tonnel-core run'"); await a.until(() => a.con().phase === 'lost'); await a.c.disconnect() } finally { await root(`chmod 755 ${CORE}`) }
+    assert.equal(a.con().phase, 'off'); assert.equal(a.con().error, null); assert.equal(await direct('lavka.ru'), info.me); await a.c.shutdown()
+  })
+  await test('сбой: новая сеть есть, а интернет в ней появился позже', async () => {
+    const a = await connect('tun'); await world('/swap?from=en0&to=en7&gap=4')
+    try { await a.until(() => has(a, 'Сеть изменилась'), 25_000); await a.until(() => a.con().phase === 'on'); assert.equal(await direct('site.test'), S[0]); await a.c.shutdown() } finally { await world('/swap?from=en7&to=en0'); await sleep(600) }
+  })
   await test('пароль не ввели: ничего не изменилось', async () => {
     writeFileSync('/var/tmp/fakemac/osascript', 'cancel'); const a = await app(); await a.c.importText(info.links.join('\n')); await a.c.setPrefs({ mode: 'tun' }); await a.c.connect(a.id(NL))
     assert.equal(a.con().phase, 'off'); assert.match(a.con().error!.text, /Пароль не введён/); assert.deepEqual(dnsNow(), ['192.168.77.1']); await a.c.shutdown()

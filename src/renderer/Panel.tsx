@@ -102,7 +102,9 @@ export function Panel({ state, onConnect, onDisconnect, onMode, onLog, onSplit, 
         </>
       ) : (
         <div className="live">
-          <Pulse pings={c.pings} />
+          {(c.phase === 'searching' || c.phase === 'lost') 
+            ? <p className="trouble" role="alert">Сайты могут не открываться, пока сервер не ответит. Чтобы выйти в интернет без VPN, нажмите «Отключить».</p>
+            : <Pulse pings={c.pings} />}
           <dl>
             <div><dt>Пинг</dt><dd>{ping ? `средний ${Math.round(ping.mean)}, макс. ${Math.round(ping.max)} мс` : '—'}</dd></div>
             <div title="Насколько соседние ответы сервера отличаются друг от друга. Чем меньше, тем ровнее звонки и игры"><dt>Скачки пинга</dt><dd>{!ping ? '—' : ping.jitter === null ? 'считаю…' : <>{Math.round(ping.jitter)} мс <span className="dim">{jitterWord(ping.jitter)}</span></>}</dd></div>
