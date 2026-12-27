@@ -211,10 +211,10 @@ time { font-variant-numeric: tabular-nums; }
 .bar > select:hover, .steadies > button:hover:not(:disabled), .steadies > button[aria-expanded=true] { background-color: color-mix(in srgb, var(--text) 7%, transparent); }
 .bar > select.chosen, .steadies > button.chosen { border-color: var(--line); background-color: var(--bg); font-weight: 550; }
 .steadies { position: relative; flex: none; }
-.menu { position: absolute; z-index: 3; top: 100%; right: 0; width: 272px; margin-top: 8px; padding: 6px; border: 1px solid var(--line); border-radius: 11px; background: var(--bg); box-shadow: 0 12px 32px #0004; }
+.menu { position: absolute; z-index: 3; top: 100%; right: 0; width: 316px; margin-top: 8px; padding: 6px; border: 1px solid var(--line); border-radius: 11px; background: var(--bg); box-shadow: 0 12px 32px #0004; }
 .opt { display: flex; align-items: center; gap: 10px; padding-right: 8px; border-radius: 7px; }
 .opt:hover { background: var(--hover); }
-.opt label { flex: 1; display: flex; align-items: center; gap: 9px; min-height: 32px; padding-left: 8px; }
+.opt label { flex: 1; white-space: nowrap; display: flex; align-items: center; gap: 9px; min-height: 32px; padding-left: 8px; }
 .opt input { margin: 0; width: 15px; height: 15px; accent-color: var(--good); }
 .opt .inline { min-height: 0; color: var(--dim); opacity: 0; }
 .opt:hover .inline, .opt .inline:focus-visible { opacity: 1; }
@@ -242,7 +242,7 @@ time { font-variant-numeric: tabular-nums; }
 .update .wrong { margin-top: 6px; color: var(--bad); font-size: 13px; }
 .update button { flex: none; }
 .on-welcome .update, .on-welcome .note { position: fixed; z-index: 1; top: 44px; left: 0; right: 0; width: min(560px, 100% - 48px); margin: 0 auto; -webkit-app-region: no-drag; }
-.row.stale .steady, .row.stale .ms { opacity: 0.5; }
+.row.stale .trend, .row.stale .steady, .row.stale .ms { opacity: 0.5; }
 .groups { flex: 1; overflow-y: auto; padding: 0 12px 12px; border-top: 1px solid var(--line); }
 .groups h3 { display: flex; gap: 6px; margin: 0; padding: 14px 13px 4px; font-size: 12px; font-weight: 550; color: var(--dim); }
 .groups h3 span { font-weight: 400; font-variant-numeric: tabular-nums; }
@@ -250,26 +250,31 @@ time { font-variant-numeric: tabular-nums; }
 .group-top { margin-top: 12px; padding: 0 4px 4px; border: 1px solid var(--line); border-radius: 12px; }
 .group-top h3 { padding: 10px 8px 4px; }
 .group-top .row { padding: 0 8px; }
-.row { display: grid; grid-template-columns: minmax(0, 1fr) 84px 128px 60px; align-items: center; gap: 8px; width: 100%; min-height: 40px; padding: 0 8px; border: 0; text-align: left; border-radius: 8px; }
+.row { display: grid; grid-template-columns: minmax(0, 1fr) 82px 50px 92px 50px; align-items: center; gap: 6px; width: 100%; min-height: 40px; padding: 0 8px; border: 0; text-align: left; border-radius: 8px; }
 .row:disabled { opacity: 1; }
 .row .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .row .tag, .row .act { grid-column: 2; grid-row: 1; font-size: 12px; text-align: right; color: var(--dim); }
 .row .act { visibility: hidden; color: var(--text); }
 .row:not(:disabled):hover .act, .row:focus-visible .act { visibility: visible; }
 .row:not(:disabled):hover .tag, .row:focus-visible .tag { visibility: hidden; }
-.row .steady { grid-column: 3; display: flex; align-items: center; gap: 8px; color: var(--dim); font-size: 13px; padding-left: 12px; }
-.row .steady progress { width: 72px; }
-.row .ms { grid-column: 4; text-align: right; font-variant-numeric: tabular-nums; }
+.row .trend { grid-column: 3; grid-row: 1; }
+.row .steady { grid-column: 4; display: flex; align-items: center; color: var(--dim); font-size: 13px; white-space: nowrap; }
+.row .steady:has(progress) { grid-column: 3 / 5; grid-row: 1; }
+.row .steady progress { width: 100px; }
+.row .ms { grid-column: 5; text-align: right; font-variant-numeric: tabular-nums; }
 .row .ms small { color: var(--dim); }
 .row.active { background: var(--good-bg); }
 .row.active .name { font-weight: 600; }
 .row.active .tag { color: var(--good); }
 .row.dead .name { color: var(--dim); }
-.bars rect { fill: var(--line); }
-.bars .on { fill: var(--dim); }
-.bars.level-4 .on, .bars.level-3 .on { fill: var(--good); }
-.bars.level-2 .on { fill: var(--warn); }
-.bars.level-1 .on { fill: var(--bad); }
+/* Маленький график последних ответов. */
+.spark { flex: none; display: block; }
+.spark path { fill: none; stroke: var(--good); stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.spark.is-rough path { stroke: var(--warn); }
+.spark.is-bad path { stroke: var(--bad); }
+.spark .lost { fill: var(--bad); }
+.spark.few circle { fill: var(--dim); }
+.spark.none path { stroke: var(--dim); stroke-dasharray: 1 4; opacity: 0.6; }
 .empty button { margin-top: 12px; }
 .empty { padding: 48px 20px; text-align: center; color: var(--dim); }
 

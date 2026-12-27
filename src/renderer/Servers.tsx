@@ -3,6 +3,7 @@ import { countriesOf, countryList } from '../shared/filter.ts'
 import { groupServers, levelLabel, levelOf, LEVELS, steadiness, type Group, type Level, type Stage } from '../shared/groups.ts'
 import { expireLine, plural, refillLine, trafficLeft, trafficLine } from '../shared/plan.ts'
 import type { AppState, QualityView, ServerView, UpdateView } from '../shared/vpn.ts'
+import { QualitySpark, SampleSpark } from './Spark.tsx'
 import { Gear, Repeat, Search } from './icons.tsx'
 
 export const STAGE = { preparing: 'Готовлю проверку', screening: 'Ищу живые серверы', short: 'Сравниваю быстрые', final: 'Лучшие проверяются минуту', paused: 'Жду сеть' } as const
@@ -174,7 +175,7 @@ function Steady({ servers, levels, disabled, onChange }: { servers: ServerView[]
             <div key={l.id} className="opt">
               <label>
                 <input type="checkbox" checked={levels.includes(l.id)} onChange={() => onChange(levels.includes(l.id) ? levels.filter((x) => x !== l.id) : [...levels, l.id])} />
-                <Bars level={l.bars} />{l.name}
+                <SampleSpark level={l.id} />{l.name}
               </label>
               <button className="inline" aria-label={`Только «${l.name}»`} onClick={() => onChange([l.id])}>только</button>
               <span className="dim">{servers.filter((x) => levelOf(x) === l.id).length}</span>
@@ -223,11 +224,12 @@ function Row({ s, active, reserve, disabled, connected, onPick }: { s: ServerVie
         <span className="name">{s.name}</span>
         <span className="tag">{active ? 'Включён' : reserve ? 'Запасной' : s.failed ? 'Был сбой' : ''}</span>
         <span className="act">{connected ? 'Переключить' : 'Подключить'}</span>
+        <span className="trend">{!s.testing && <QualitySpark q={q} level={silent ? 'silent' : levelOf(s)} />}</span>
         <span className="steady">
           {s.testing && s.testing.progress !== null ? <progress max={1} value={s.testing.progress} aria-label="Проверка" />
             : s.testing && (!q || s.stale) ? 'в очереди'
             : silent ? 'молчит'
-            : steady ? <><Bars level={steady.level} />{steady.text}</>
+            : steady ? steady.text
             : active || reserve ? 'проверяется'
             : q && !q.ok ? (q.median === null ? 'не отвечает' : 'нестабилен')
             : q ? 'отвечает' : 'не проверен'}
@@ -252,9 +254,3 @@ export function Update({ u, vpnOn, mode, onInstall, onDismiss }: { u: UpdateView
     </div>
   )
 }
-
-export const Bars = ({ level }: { level: number }) => (
-  <svg className={`bars level-${level}`} width="18" height="12" viewBox="0 0 18 12" aria-hidden="true">
-    {[0, 1, 2, 3].map((i) => <rect key={i} className={i < level ? 'on' : ''} x={i * 5} y={9 - i * 3} width="3" height={3 + i * 3} rx="1" />)}
-  </svg>
-)

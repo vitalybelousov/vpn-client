@@ -1,5 +1,6 @@
 import type { HistoryView } from './history.ts'
 import type { PlanView } from './plan.ts'
+import type { Trail } from './trail.ts'
 import type { AppChoice, InstalledApp, Route, Split } from './split.ts'
 
 export type VpnMode = 'proxy' | 'tun'
@@ -67,6 +68,8 @@ export interface QualityView {
   jitter: number | null
   failurePct: number
   jumps?: number
+  /** Последние ответы для графика. Поля нет, если проверяла прежняя версия или сервер не ответил. */
+  trail?: Trail
   at: number
   reason?: string
 }

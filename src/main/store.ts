@@ -3,6 +3,7 @@ import path from 'node:path'
 import type { HistoryItem } from '../shared/history.ts'
 import type { Warned } from '../shared/plan.ts'
 import { NO_SPLIT, type AppRule, type Route, type SiteRule, type Split } from '../shared/split.ts'
+import type { Trail } from '../shared/trail.ts'
 import type { Plan } from './import/plan.ts'
 import { parseAddress } from './vpn/split.ts'
 
@@ -24,6 +25,8 @@ export interface Quality {
   failurePct: number
   /** Больших скачков за проверку. Поля нет, если проверяла прежняя версия. */
   jumps?: number
+  /** Последние ответы для графика. Поля нет, если проверяла прежняя версия или сервер не ответил. */
+  trail?: Trail
   score: number | null
   at: number
   reason?: string
