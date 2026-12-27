@@ -82,6 +82,9 @@ jobs:
         run: |
           # Ubuntu 24.04 не даёт окну Electron изолировать себя без этого разрешения.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          # В /run нельзя запускать программы, а на Mac ядро туннеля запускается именно из /var/run.
+          findmnt -no OPTIONS /run
+          sudo mount -o remount,exec /run
           sudo env "PATH=$PATH" scripts/lab.sh setup
       - run: sudo env "PATH=$PATH" scripts/lab.sh ${{ matrix.part }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
