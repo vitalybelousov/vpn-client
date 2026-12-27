@@ -361,6 +361,7 @@ function main() {
       forget: () => controller.forget(),
       connect: (v, force) => controller.connect(id(v), force === true),
       disconnect: () => controller.disconnect(),
+      dismissAdvice: () => controller.dismissAdvice(),
       search: () => controller.search('quick'),
       stopSearch: () => controller.stopSearch(),
       setPrefs: (p) => controller.setPrefs(p && typeof p === 'object' ? (p as Record<string, never>) : {}),

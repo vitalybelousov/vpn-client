@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import dns from 'node:dns/promises'
 import https from 'node:https'
 import os from 'node:os'
+import { JUMP_MS, median } from '../../shared/metrics.ts'
 import { guarded, type Split } from '../../shared/split.ts'
 import type { ConnectionView, LogEntry, Ping, Traffic, VpnMode, VpnPhase } from '../../shared/vpn.ts'
 import { CoreProcess, reservePorts, type Outbound, type RouteAccess } from '../core/coreProcess.ts'
@@ -14,10 +15,11 @@ import {
 import { MacError, run } from '../mac/shell.ts'
 import { releaseScript, runAsAdmin, startTun, tunIsUp, type TunHandle } from '../mac/tun.ts'
 import type { Endpoint } from '../probe/tunnel.ts'
+import { ADVICE_MS, advise, health, troubleOf, type Advice } from './advice.ts'
 import { bindOutbound, buildTunnelConfig, DIRECT_ID, directOutbound, hostNames, STATS_ID, statsOutbound, UPSTREAM_DNS, type LocalPorts, type ProcessRules, type TunnelPlan } from './config.ts'
 import { readTraffic } from './traffic.ts'
 import { compileSites } from './split.ts'
-import { fetchThrough, reachable, Watch } from './watch.ts'
+import { fetchThrough, reachable, Watch, type CheckResult } from './watch.ts'
 
 export interface Candidate {
   id: string
@@ -42,7 +44,11 @@ export interface SessionDeps {
   whoami: Endpoint
   upstreamDns?: string[]
   onChange(): void
-  /** Сервер подвёл во время работы, и его пришлось сменить: дело было в нём, а не в интернете. */
+  /** Обычный отклик сервера при подборе. null, если подробно его не проверяли. */
+  tested(id: string): number | null
+  /** За сколько судить о сервере, прежде чем предложить другой. Меняет только стенд. */
+  adviceMs?: number
+  /** Сервер подвёл во время работы: дело было в нём, а не в интернете. */
   onFailure(id: string): void
   /** Важное событие, о котором стоит сообщить, даже если окно закрыто. */
   notify(text: string): void
@@ -50,7 +56,13 @@ export interface SessionDeps {
 
 const ACTIVE_EVERY = 2000
 const RESERVE_EVERY = 15_000
-const RESERVES = 2
+/** Вместе с включённым под наблюдением пять серверов. */
+const RESERVES = 4
+/** Включённый скакнул: чаще этого запасные ради сравнения не тревожим. */
+const COMPARE_EVERY = 4000
+/** Предлагаем другой сервер не чаще раза в полчаса, а после отказа молчим час. */
+const ADVICE_PAUSE = 30 * 60_000
+const ADVICE_REFUSED = 60 * 60_000
 const HISTORY = 90
 /** Столько новых серверов пробуем при подключении и при поиске замены, прежде чем сдаться. */
 const MAX_TRIED = 15
@@ -95,6 +107,11 @@ export class Session {
   #pings: Ping[] = []
   /** С этого времени ответы говорят о нынешнем сервере: до него был другой сервер, другая сеть или обрыв. */
   #judgeFrom = 0
+  #advice: Advice | null = null
+  /** До этого времени новых предложений не показываем. Переживает переподключение. */
+  #quietUntil = 0
+  /** О перебоях этого сервера уже сообщили: второй раз за тот же запуск не нужно. */
+  #blamed = false
   #exit: ConnectionView['exit'] = null
   #traffic: Traffic | null = null
   /** Сколько прошло через прежние запуски ядра: после перезапуска оно считает с нуля. */
@@ -153,10 +170,15 @@ export class Session {
     }
     return {
       phase: this.#phase, mode: this.#mode, error: this.#error, since: this.#since, server: this.#active ? { id: this.#active.id, name: this.#active.name } : null,
-      reserves: this.#reserves.map(reserve), pings: this.#pings, exit: this.#exit, traffic: this.#traffic, log: this.#log,
+      reserves: this.#reserves.map(reserve), advice: this.#adviceView(), pings: this.#pings, exit: this.#exit, traffic: this.#traffic, log: this.#log,
       appsOutdated: this.#tun !== null && this.connected && this.#appRules() !== this.#tunApps,
       guard: this.#guardView(),
     }
+  }
+
+  #adviceView(): ConnectionView['advice'] {
+    const to = this.#advice && this.#reserves.find((c) => c.id === this.#advice!.id)
+    return to && this.#phase === 'on' ? { id: to.id, name: to.name, why: this.#advice!.why } : null
   }
 
   #guardView(): ConnectionView['guard'] {
@@ -378,7 +400,7 @@ export class Session {
     await Promise.all(names.map(one))
   }
 
-  /** Проверяет серверы тройками и оставляет активным первый ответивший по порядку. Остальные живые становятся запасными. */
+  /** Проверяет серверы пятёрками и оставляет активным первый ответивший по порядку. Остальные живые становятся запасными. */
   async #pick(list: Candidate[], order: Candidate[]): Promise<Candidate | null> {
     for (let i = 0; i < list.length; i += 1 + RESERVES) {
       this.#check()
@@ -452,6 +474,8 @@ export class Session {
     this.#reserves = reserves
     this.#reservesAt = 0
     this.#judgeFrom = Date.now()
+    this.#advice = null
+    this.#blamed = false
     this.#watches = new Map([active, ...reserves].map((c) => [c.id, new Watch(this.#core!.route(c.id), this.#d.endpoint, this.#run.signal)]))
     this.#d.onChange()
   }
@@ -515,10 +539,7 @@ export class Session {
     if (!this.#core) await this.#exclusive(() => this.#revive())
     if (life.aborted) return
 
-    if (started - this.#reservesAt > RESERVE_EVERY) {
-      this.#reservesAt = started
-      for (const c of this.#reserves) void this.#watches.get(c.id)?.check().then(() => this.#d.onChange())
-    }
+    if (started - this.#reservesAt > RESERVE_EVERY) this.#checkReserves(started)
     void this.#count()
     const watch = this.#active && this.#watches.get(this.#active.id)
     if (watch) {
@@ -534,6 +555,7 @@ export class Session {
             this.#reservesAt = 0
             this.#judgeFrom = Date.now()
           }
+          if (this.#phase === 'on') this.#advise(started, r)
           if (this.#phase === 'on' && this.#shaky()) await this.#exclusive(() => this.#replaceShaky())
         } else {
           // Не ответил ни по старому соединению, ни по новому. Решение примет activeDied после ещё одной попытки.
@@ -542,6 +564,46 @@ export class Session {
         this.#d.onChange()
       }
     }
+  }
+
+  #checkReserves(at: number) {
+    this.#reservesAt = at
+    for (const c of this.#reserves) void this.#watches.get(c.id)?.check().then(() => this.#d.onChange())
+  }
+
+  /** Включённый сервер сбоит, а запасной работает ровно: предлагаем сменить, но сами связь не рвём. */
+  #advise(now: number, last: CheckResult) {
+    const active = this.#active!
+    const span = this.#d.adviceMs ?? ADVICE_MS
+    const seen = (list: Ping[]) => list.filter((p) => p.t >= this.#judgeFrom && !p.switched)
+    const mine = health(seen(this.#pings), now, span, ACTIVE_EVERY)
+    // Скачок у включённого: сразу смотрим на запасные. Если скачут и они, дело в сети человека.
+    const calm = mine?.median ?? median(seen(this.#pings).flatMap((p) => (p.ms === null ? [] : [p.ms])).sort((a, b) => a - b))
+    if ((last.retried || (calm !== null && last.ms! > calm + JUMP_MS)) && now - this.#reservesAt > COMPARE_EVERY) this.#checkReserves(now)
+
+    const tested = this.#d.tested(active.id)
+    const reserves = this.#reserves.map((c) => ({ id: c.id, health: health(seen(this.#watches.get(c.id)!.history), now, span, RESERVE_EVERY) }))
+    const next = advise(mine, tested, reserves, this.#advice)
+    if (next && !this.#blamed && troubleOf(mine!, tested) === 'rough') {
+      this.#blamed = true
+      this.#d.onFailure(active.id)
+    }
+    if (next && !this.#advice) {
+      if (now < this.#quietUntil) return
+      this.#quietUntil = now + ADVICE_PAUSE
+      const to = this.#reserves.find((c) => c.id === next.id)!
+      const [was, is] = next.why === 'slow' ? ['стал медленнее', 'быстрее'] : ['работает с перебоями', 'стабильнее']
+      this.#note(`«${active.name}» ${was}, «${to.name}» сейчас ${is}`, 'warn')
+      this.#d.notify(`${active.name} ${was}. ${to.name} сейчас ${is}, можно переключиться`)
+    }
+    this.#advice = next
+  }
+
+  dismissAdvice() {
+    if (!this.#advice) return
+    this.#advice = null
+    this.#quietUntil = Date.now() + ADVICE_REFUSED
+    this.#d.onChange()
   }
 
   /** Сервер отвечает, но слишком часто теряет запросы. */
@@ -558,8 +620,10 @@ export class Session {
   }
 
   async #aliveReserve(): Promise<Candidate | null> {
-    const results = await Promise.all(this.#reserves.map((c) => this.#watches.get(c.id)!.check()))
-    return this.#reserves.find((_, i) => results[i]!.ms !== null) ?? null
+    // Проверяем всех сразу, но ждём только до первого живого: зависший в конце списка не должен задерживать переключение.
+    const checks = this.#reserves.map((c) => ({ c, check: this.#watches.get(c.id)!.check() }))
+    for (const { c, check } of checks) if ((await check).ms !== null) return c
+    return null
   }
 
   async #activeDied() {

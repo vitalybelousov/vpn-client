@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import { spread, STEADY_SPREAD } from '../shared/metrics.ts'
 import { expireLine, plural, refillLine, trafficLeft, trafficLine } from '../shared/plan.ts'
 import type { AppState, QualityView, ServerView, UpdateView } from '../shared/vpn.ts'
 import { Gear, Repeat, Search } from './icons.tsx'
@@ -18,9 +19,9 @@ const eta = (ms: number) => (ms < 55_000 ? `ещё около ${Math.max(5, Math
 
 /** Ровность от 1 до 4: насколько плохие ответы отстоят от обычного. */
 function steadiness(q: QualityView): { level: number; text: string } | null {
-  if (q.p95 === null || q.median === null) return null
-  const spread = q.p95 - q.median + (q.jitter ?? 0) + q.failurePct * 10
-  return spread <= 12 ? { level: 4, text: 'ровно' } : spread <= 35 ? { level: 3, text: 'почти ровно' } : spread <= 90 ? { level: 2, text: 'скачет' } : { level: 1, text: 'сильно скачет' }
+  const s = spread(q)
+  if (s === null) return null
+  return s <= 12 ? { level: 4, text: 'ровно' } : s <= STEADY_SPREAD ? { level: 3, text: 'почти ровно' } : s <= 90 ? { level: 2, text: 'скачет' } : { level: 1, text: 'сильно скачет' }
 }
 
 const hint = (q: QualityView, failed: boolean) =>

@@ -1,5 +1,5 @@
 import os from 'node:os'
-import { computeMetrics, exclusionReason, LOSS_MS, screeningVerdict, stabilityScore } from '../shared/metrics.ts'
+import { computeMetrics, exclusionReason, isSteady, LOSS_MS, screeningVerdict, stabilityScore } from '../shared/metrics.ts'
 import { DEFAULT_SETTINGS, type Settings } from '../shared/types.ts'
 import { planWarnings, type PlanView } from '../shared/plan.ts'
 import { guarded, type AppChoice, type InstalledApp, type Route, type Split } from '../shared/split.ts'
@@ -41,7 +41,7 @@ export interface ControllerOptions {
   ownApp?: string | null
   updater?: { view(): UpdateView | null }
   /** Подмены для локального стенда. */
-  test?: { ca: string[]; probeUrl: string; internetUrl: string; whoamiUrl: string; upstreamDns?: string[]; finalMs?: number; timing?: Partial<Settings>; appDirs?: string[] }
+  test?: { ca: string[]; probeUrl: string; internetUrl: string; whoamiUrl: string; upstreamDns?: string[]; finalMs?: number; adviceMs?: number; timing?: Partial<Settings>; appDirs?: string[] }
   onState(s: AppState): void
   notify(text: string): void
 }
@@ -100,6 +100,11 @@ export class Controller {
       internet: o.test ? [ep(o.test.internetUrl)] : INTERNET_URLS.map(ep),
       whoami: ep(o.test?.whoamiUrl ?? WHOAMI_URL),
       ...(o.test?.upstreamDns ? { upstreamDns: o.test.upstreamDns } : {}),
+      ...(o.test?.adviceMs ? { adviceMs: o.test.adviceMs } : {}),
+      tested: (id) => {
+        const x = this.#entries.has(id) ? this.#quality(this.#entries.get(id)!) : null
+        return x?.ok && x.tier !== 'scan' ? x.median : null
+      },
       onChange: () => this.#touch(),
       onFailure: (id) => this.#noteFailure(id),
       notify: o.notify,
@@ -341,7 +346,8 @@ export class Controller {
   }
 
   /**
-   * Лучшие впереди: минутный финал, короткий тест, быстрый отсев, непроверенные и в самом конце молчащие.
+   * Лучшие впереди: ровные из минутного финала, короткий тест, быстрый отсев, непроверенные и в самом конце молчащие.
+   * Кто в финале скакал, места впереди не получает и сравнивается по оценке с прошедшими короткий тест.
    * Недавно подведший стоит после всех, кто проверен не хуже его, но выше тех, о ком известно меньше.
    */
   #ordered(): Entry[] {
@@ -351,7 +357,7 @@ export class Controller {
       if (!x.ok) return [6, 0]
       // Оценку считаем заново: сохранённую могла записать прежняя версия по другой формуле.
       const score = stabilityScore(x) ?? (x.median ?? Infinity) + LOSS_MS * x.failurePct
-      return [this.#failed(e) ? (x.tier === 'scan' ? 4 : 2) : ORDER[x.tier], score]
+      return [this.#failed(e) ? (x.tier === 'scan' ? 4 : 2) : x.tier === 'final' && !isSteady(x) ? ORDER.short : ORDER[x.tier], score]
     }
     return [...this.#entries.values()].sort((a, b) => {
       const [ga, sa] = rank(a)
@@ -396,6 +402,11 @@ export class Controller {
 
   async disconnect(): Promise<Reply> {
     await this.#session.disconnect()
+    return { ok: true }
+  }
+
+  dismissAdvice(): Reply {
+    this.#session.dismissAdvice()
     return { ok: true }
   }
 
@@ -563,7 +574,7 @@ export class Controller {
     if (s && s.state === 'complete') {
       const m = computeMetrics(s.probes, s.planned, 800)
       const bad = exclusionReason(s, m, null)
-      return { tier: s.short ? 'short' : 'final', ok: bad === null, median: m.median, p95: m.p95, jitter: m.jitter, failurePct: m.failurePct ?? 100, score: m.score, at, ...(bad ? { reason: bad } : {}) }
+      return { tier: s.short ? 'short' : 'final', ok: bad === null, median: m.median, p95: m.p95, jitter: m.jitter, failurePct: m.failurePct ?? 100, jumps: m.jumps, score: m.score, at, ...(bad ? { reason: bad } : {}) }
     }
     if (!screening || screening.probes.length < 3) return null
     // Серия ещё идёт: отклик уже честный, а о ровности судить рано.

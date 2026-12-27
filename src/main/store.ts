@@ -21,6 +21,8 @@ export interface Quality {
   p95: number | null
   jitter: number | null
   failurePct: number
+  /** Больших скачков за проверку. Поля нет, если проверяла прежняя версия. */
+  jumps?: number
   score: number | null
   at: number
   reason?: string

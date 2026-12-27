@@ -48,13 +48,13 @@ const S = info.servers as string[]
 const NL = '🇳🇱 Нидерланды', DE = '🇩🇪 Германия', FI = '🇫🇮 Финляндия', SE = '🇸🇪 Швеция'
 const cipher = { available: () => true, encrypt: (t: string) => Buffer.from(t).map((b) => b ^ 90) as Buffer, decrypt: (d: Buffer) => Buffer.from(d.map((b) => b ^ 90)).toString() }
 
-export async function app(dir = mkdtempSync(path.join(os.tmpdir(), 'тест клиента ')), coreSha256: string | null = null) {
+export async function app(dir = mkdtempSync(path.join(os.tmpdir(), 'тест клиента ')), coreSha256: string | null = null, more: { adviceMs?: number } = {}) {
   let state!: AppState
   const notes: string[] = []
   const guard = new Guard(dir)
   const c = new Controller({
     coreBinary: CORE, coreSha256, version: 'тест', testMode: true, store: new Store(dir, cipher), guard, hold: new Hold(dir), device: new DeviceRegistry(path.join(dir, 'device.json')),
-    test: { ca: [info.ca], probeUrl: 'https://probe.test/generate_204', internetUrl: 'https://198.51.100.10/', whoamiUrl: 'https://whoami.test/cdn-cgi/trace', upstreamDns: ['tcp://198.51.100.53'], finalMs: 3000, timing: { intervalMs: 100, samples: 30 } },
+    test: { ca: [info.ca], probeUrl: 'https://probe.test/generate_204', internetUrl: 'https://198.51.100.10/', whoamiUrl: 'https://whoami.test/cdn-cgi/trace', upstreamDns: ['tcp://198.51.100.53'], finalMs: 3000, ...more, timing: { intervalMs: 100, samples: 30 } },
     onState: (s) => (state = s), notify: (t) => notes.push(t),
   })
   await c.start()
@@ -196,6 +196,25 @@ try {
     }
     await a.until(() => has(a, 'теряет запросы')); await sleep(6000)
     assert.equal(a.con().log.filter((l) => l.text.includes('теряет запросы')).length, 1, JSON.stringify(a.con().log)); assert.deepEqual(failed(a), [NL]); await a.c.shutdown()
+  })
+  const five = async () => {
+    const a = await app(undefined, null, { adviceMs: 60_000 }); assert.deepEqual(await a.c.importText([...info.links, ...info.extra].join('\n')), { ok: true }); await a.c.connect(a.id(NL)); assert.equal(a.con().phase, 'on'); return a
+  }
+  await test('сервер скачет: предлагаем ровный запасной, но сами не переключаемся', async () => {
+    const a = await five(); await a.until(() => a.con().reserves.length === 4 && a.con().reserves.every((r) => r.ms !== null))
+    await world('/shake?i=0&on=1'); await a.until(() => a.con().advice !== null, 100_000)
+    const to = a.con().advice!; assert.equal(to.why, 'rough'); assert.equal(a.con().server!.name, NL); assert.ok(a.con().reserves.some((r) => r.id === to.id)); assert.equal(a.notes.filter((n) => n.includes('можно переключиться')).length, 1, JSON.stringify(a.notes)); assert.deepEqual(failed(a), [NL])
+    await sleep(6000); assert.equal(a.con().server!.name, NL, 'переключились без спроса'); assert.equal(a.notes.filter((n) => n.includes('можно переключиться')).length, 1)
+    // Согласие: связь переходит на предложенный сервер, предложение исчезает.
+    await a.c.connect(to.id); assert.equal(a.con().server!.id, to.id); assert.equal(a.con().advice, null); assert.ok(S.slice(1).includes(await browser('https://site.test/'))); await a.c.shutdown()
+  })
+  await test('сервер скачет, а человек отказался: больше не напоминаем', async () => {
+    const a = await five(); await world('/shake?i=0&on=1'); await a.until(() => a.con().advice !== null, 100_000); a.c.dismissAdvice(); assert.equal(a.con().advice, null)
+    await sleep(12_000); assert.equal(a.con().advice, null); assert.equal(a.con().server!.name, NL); await a.c.shutdown()
+  })
+  await test('скачут все серверы сразу: виновата сеть, предложения нет', async () => {
+    const a = await five(); for (let i = 0; i < 6; i++) await world(`/shake?i=${i}&on=1`)
+    await sleep(80_000); assert.equal(a.con().advice, null); assert.equal(a.con().server!.name, NL); assert.deepEqual(failed(a), []); await a.c.shutdown()
   })
   await test('пароль не ввели: ничего не изменилось', async () => {
     writeFileSync('/var/tmp/fakemac/osascript', 'cancel'); const a = await app(); await a.c.importText(info.links.join('\n')); await a.c.setPrefs({ mode: 'tun' }); await a.c.connect(a.id(NL))

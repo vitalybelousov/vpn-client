@@ -45,6 +45,8 @@ export interface ConnectionView {
   since: number | null
   server: { id: string; name: string } | null
   reserves: { id: string; name: string; ms: number | null; checked: boolean }[]
+  /** Включённый сервер сбоит, а этот запасной работает лучше: стоит ли переключиться, решает человек. */
+  advice: { id: string; name: string; why: 'rough' | 'slow' } | null
   pings: Ping[]
   exit: { ip: string; country: string | null } | null
   /** null, пока ядро не сообщило счётчики. */
@@ -63,6 +65,7 @@ export interface QualityView {
   p95: number | null
   jitter: number | null
   failurePct: number
+  jumps?: number
   at: number
   reason?: string
 }
@@ -129,6 +132,8 @@ export interface Bridge {
   /** id = null — выбрать лучший сервер самому. */
   connect(id: string | null, force?: boolean): Promise<Reply>
   disconnect(): Promise<Reply>
+  /** Предложение сменить сервер не нужно: какое-то время не напоминать. */
+  dismissAdvice(): Promise<Reply>
   search(): Promise<Reply>
   stopSearch(): Promise<Reply>
   setPrefs(p: Partial<Omit<AppState['prefs'], 'split'>>): Promise<Reply>
@@ -151,5 +156,5 @@ export interface Bridge {
   dismissUpdate(): Promise<Reply>
 }
 
-export const METHODS = ['state', 'importText', 'importClipboard', 'registerDevice', 'refresh', 'openProvider', 'forget', 'connect', 'disconnect', 'search', 'stopSearch', 'setPrefs', 'setRest', 'routeSites', 'routeApp', 'installedApps', 'chooseApp', 'reconnect', 'release', 'copyReport', 'installUpdate', 'chooseUpdate', 'checkUpdate', 'dismissUpdate'] as const
+export const METHODS = ['state', 'importText', 'importClipboard', 'registerDevice', 'refresh', 'openProvider', 'forget', 'connect', 'disconnect', 'dismissAdvice', 'search', 'stopSearch', 'setPrefs', 'setRest', 'routeSites', 'routeApp', 'installedApps', 'chooseApp', 'reconnect', 'release', 'copyReport', 'installUpdate', 'chooseUpdate', 'checkUpdate', 'dismissUpdate'] as const
 export const CHANNEL = (m: string) => `tonnel:${m}`

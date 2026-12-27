@@ -103,6 +103,12 @@ progress::-webkit-progress-value { background: var(--ink); border-radius: 2px; t
 .ask button:hover:not(:disabled) { background: #4a2a2e; }
 /* Предупреждение выше кнопки, поэтому в низком окне график на это время уступает ему место. */
 .ask ~ .live .pulse { display: none; }
+.offer { display: grid; grid-template-columns: 1fr auto; gap: 8px; margin-top: 12px; padding: 10px 12px; border-radius: 12px; background: #1f2b41; font-size: 13px; }
+.offer p { grid-column: 1 / -1; }
+.offer button { background: transparent; border-color: #3a4b66; color: inherit; }
+.offer button:hover:not(:disabled) { background: #2a3953; }
+.offer .yes { background: var(--lamp); border-color: var(--lamp); color: #06281a; }
+.offer .yes:hover:not(:disabled) { background: #7af6b6; }
 .held { margin-top: 20px; padding: 12px; border-radius: 10px; background: #1f2b41; font-size: 13px; }
 .held button { margin-top: 10px; background: transparent; border-color: #3a4b66; color: var(--wall-text); }
 .held button:hover:not(:disabled) { background: #223049; }
@@ -122,6 +128,7 @@ progress::-webkit-progress-value { background: var(--ink); border-radius: 2px; t
 .live dd { min-width: 0; user-select: text; }
 .live .sent { margin-left: 8px; }
 .reserve { display: flex; gap: 8px; }
+.reserve .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .reserve .dim { margin-left: auto; white-space: nowrap; }
 
 .event { margin-top: auto; padding: 8px 0 0; border: 0; border-top: 1px solid var(--line); border-radius: 0; background: none; color: var(--dim); text-align: left; font-size: 12px; display: flex; gap: 8px; align-items: baseline; width: 100%; }
