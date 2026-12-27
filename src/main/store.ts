@@ -1,5 +1,7 @@
 import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
+import type { Warned } from '../shared/plan.ts'
+import type { Plan } from './import/plan.ts'
 
 export interface Cipher {
   available(): boolean
@@ -33,6 +35,9 @@ export interface Secrets {
   /** Результаты проверок по отпечатку сервера. */
   quality: Record<string, Quality>
   last: string | null
+  /** Остаток и срок. Поля нет, если подписку сохранила версия, которая их не читала. */
+  plan?: Plan | null
+  warned?: Warned
 }
 
 export interface Prefs {

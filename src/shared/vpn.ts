@@ -1,3 +1,5 @@
+import type { PlanView } from './plan.ts'
+
 export type VpnMode = 'proxy' | 'tun'
 
 /**
@@ -77,7 +79,7 @@ export interface UpdateView {
 export interface AppState {
   version: string
   testMode: boolean
-  source: { name: string; updatedAt: number; canRefresh: boolean; total: number; skipped: number; busy: boolean; /** Последнее обновление не удалось. */ error: string | null; saved: boolean } | null
+  source: { name: string; updatedAt: number; canRefresh: boolean; total: number; skipped: number; busy: boolean; /** Последнее обновление не удалось. */ error: string | null; saved: boolean; plan: PlanView | null; /** Какую страницу провайдера можно открыть. */ link: 'site' | 'support' | null } | null
   locked: boolean
   servers: ServerView[]
   connection: ConnectionView
@@ -97,6 +99,8 @@ export interface Bridge {
   importClipboard(): Promise<Reply>
   registerDevice(): Promise<Reply>
   refresh(): Promise<Reply>
+  /** Открывает в браузере страницу, которую прислал провайдер. */
+  openProvider(): Promise<Reply>
   forget(): Promise<Reply>
   /** id = null — выбрать лучший сервер самому. */
   connect(id: string | null, force?: boolean): Promise<Reply>
@@ -111,5 +115,5 @@ export interface Bridge {
   dismissUpdate(): Promise<Reply>
 }
 
-export const METHODS = ['state', 'importText', 'importClipboard', 'registerDevice', 'refresh', 'forget', 'connect', 'disconnect', 'search', 'stopSearch', 'setPrefs', 'copyReport', 'installUpdate', 'chooseUpdate', 'checkUpdate', 'dismissUpdate'] as const
+export const METHODS = ['state', 'importText', 'importClipboard', 'registerDevice', 'refresh', 'openProvider', 'forget', 'connect', 'disconnect', 'search', 'stopSearch', 'setPrefs', 'copyReport', 'installUpdate', 'chooseUpdate', 'checkUpdate', 'dismissUpdate'] as const
 export const CHANNEL = (m: string) => `tonnel:${m}`

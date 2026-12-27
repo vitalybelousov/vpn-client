@@ -4,6 +4,7 @@ import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib'
 import type { Readable } from 'node:stream'
 import type { DeviceHeaders } from './device.ts'
 import { decodeTitle, ImportError, MAX_BYTES } from './parse.ts'
+import { PLAN_KEYS, type PlanMeta } from './plan.ts'
 
 const TIMEOUT_MS = 20_000
 const MAX_REDIRECTS = 4
@@ -11,6 +12,8 @@ const MAX_REDIRECTS = 4
 export interface Downloaded {
   body: string
   title: string | null
+  /** Остаток, срок и ссылки провайдера, как он их прислал. */
+  meta: PlanMeta
   /** Провайдер сообщил, что мест для устройств больше нет. Может прийти и вместе с последней удачной регистрацией. */
   limitReached: boolean
 }
@@ -128,7 +131,8 @@ function request(url: URL, signal: AbortSignal, maxBytes: number, ca: string[] |
           const body = Buffer.concat(chunks).toString('utf8')
           if (!body.trim()) return fail('Провайдер вернул пустой ответ', 'Проверьте, что подписка активна.')
           const title = h['profile-title']
-          resolve({ body, limitReached, title: title ? decodeTitle(Array.isArray(title) ? title[0]! : title) : null })
+          const meta = Object.fromEntries(PLAN_KEYS.flatMap((k) => (typeof h[k] === 'string' ? [[k, h[k]]] : []))) as PlanMeta
+          resolve({ body, limitReached, meta, title: title ? decodeTitle(Array.isArray(title) ? title[0]! : title) : null })
         })
       },
     )

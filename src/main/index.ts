@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, protocol, safeStorage, session, Tray, type IpcMainInvokeEvent } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, protocol, safeStorage, session, shell, Tray, type IpcMainInvokeEvent } from 'electron'
 import { spawn } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import originalFs from 'original-fs'
@@ -320,6 +320,11 @@ function main() {
       importClipboard: async () => controller.importText(await clipboard.readText(), 'clipboard'),
       registerDevice: () => controller.registerDevice(),
       refresh: () => controller.refresh(),
+      openProvider: async (): Promise<Reply> => {
+        const url = controller.providerLink
+        if (!url) return { ok: false, error: 'Провайдер не прислал ссылку на свой сайт' }
+        return shell.openExternal(url).then((): Reply => ({ ok: true }), (): Reply => ({ ok: false, error: 'Не удалось открыть браузер' }))
+      },
       forget: () => controller.forget(),
       connect: (v, force) => controller.connect(id(v), force === true),
       disconnect: () => controller.disconnect(),

@@ -20,6 +20,9 @@ let server: https.Server
 let base = ''
 let ca: string[]
 let agent: string | undefined
+let planStatus = 200
+let planHeaders: Record<string, string> = {}
+let planBody = LIST
 /** Поведение панели с лимитом устройств: номер обязателен, места ограничены. */
 const devices = new Map<string, string>()
 let slots = 2
@@ -35,6 +38,8 @@ beforeAll(async () => {
     switch (path) {
       case 'ok':
         return void res.writeHead(200, { 'Profile-Title': `base64:${Buffer.from('Мой VPN').toString('base64')}` }).end(Buffer.from(LIST).toString('base64'))
+      case 'plan':
+        return void res.writeHead(planStatus, planHeaders).end(planBody)
       case 'gzip':
         return void res.writeHead(200, { 'Content-Encoding': 'gzip' }).end(gzipSync(LIST))
       case 'bomb':
@@ -108,10 +113,10 @@ test('http, чужой сертификат и мусор вместо ссыл�
 })
 
 
-const makeController = (dir: string) =>
+const makeController = (dir: string, notes: string[] = []) =>
   new Controller({
     coreBinary: coreBinary(), coreSha256: null, version: '', testMode: true, guard: new Guard(dir), device: new DeviceRegistry(path.join(dir, 'device.json'), '1.2'),
-    store: new Store(dir, { available: () => false, encrypt: () => Buffer.alloc(0), decrypt: () => '' }), onState: () => {}, notify: () => {},
+    store: new Store(dir, { available: () => false, encrypt: () => Buffer.alloc(0), decrypt: () => '' }), onState: () => {}, notify: (t) => void notes.push(t),
     test: { ca, probeUrl: 'https://localhost/', whoamiUrl: 'https://localhost/', internetUrl: 'https://localhost/' },
   })
 
@@ -172,5 +177,60 @@ test('лимит устройств: мест нет, старая панель 
   expect(refused).toMatchObject({ ok: false, error: expect.stringMatching(/не принял это приложение/) })
   expect(refused).not.toHaveProperty('offerDevice')
   expect(agent).toBe('Tonnel/0.1')
+  rmSync(dir, { recursive: true })
+})
+
+test('остаток и срок: приходят с подпиской, обновляются раз в час, предупреждают один раз', async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'pslab-'))
+  const notes: string[] = []
+  const c = makeController(dir, notes)
+  const HOUR = 3600_000, GB = 1024 ** 3
+  const soon = Math.floor(Date.now() / 1000) + 5 * 86400
+  const info = (used: number, expire: number) => `upload=0; download=${used * GB}; total=${100 * GB}; expire=${expire}`
+  planHeaders = { 'Subscription-Userinfo': info(40, soon + 86400 * 30), 'Profile-Web-Page-Url': `https://lk.example/${TOKEN}` }
+  expect((await c.importText(`${base}/plan/${TOKEN}`)).ok).toBe(true)
+  expect(c.state().source).toMatchObject({ plan: { used: 40 * GB, total: 100 * GB, refill: null }, link: 'site' })
+  // Ссылка провайдера бывает личной, поэтому ни в окно, ни в отчёт она не попадает.
+  expect(JSON.stringify(c.state()) + c.report()).not.toContain(TOKEN)
+  expect(c.providerLink).toBe(`https://lk.example/${TOKEN}`)
+  expect(notes).toEqual([])
+
+  planHeaders = { 'Subscription-Userinfo': info(95, soon) }
+  await c.tick(Date.now() + HOUR / 2)
+  expect(c.state().source!.plan!.used).toBe(40 * GB)
+  await c.tick(Date.now() + HOUR + 1000)
+  expect(c.state().source).toMatchObject({ plan: { used: 95 * GB }, link: null })
+  expect(notes).toEqual([expect.stringMatching(/^Подписка закончится через 5 дней, /), 'Осталось меньше 10% трафика: 5 ГБ из 100 ГБ'])
+  expect((await c.refresh()).ok).toBe(true)
+  expect(notes).toHaveLength(2)
+
+  // Разовая неудача по расписанию список и цифры не портит и человека не тревожит, а ручная видна.
+  planStatus = 502
+  await c.tick(Date.now() + 2 * HOUR)
+  expect(c.state().source).toMatchObject({ plan: { used: 95 * GB }, error: null })
+  expect((await c.refresh()).ok).toBe(false)
+  expect(c.state().source!.error).toMatch(/временно/)
+  planStatus = 200
+  rmSync(dir, { recursive: true })
+})
+
+test('сервер со случайной маскировкой остаётся тем же, а новый ключ делает его новым', async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'pslab-'))
+  const c = makeController(dir)
+  const link = (id: string, sid: string, sni: string) => `vless://${id}@de1.example.net:443?encryption=none&type=tcp&security=reality&sni=${sni}&fp=chrome&pbk=6b3MATWXnjGLOrM5hkEoYqrsEnaT7lkXG66Rd2xU20w&sid=${sid}#Один`
+  const A = 'b831381d-6324-4d53-ad4f-8cda48b30811', B = 'b831381d-6324-4d53-ad4f-8cda48b30812'
+  const load = async (body: string) => {
+    planBody = body
+    expect((await c.importText(`${base}/plan/${TOKEN}`)).ok).toBe(true)
+    return c.state().servers.map((s) => s.id)
+  }
+  const [first] = await load(link(A, 'aa', 'a.example'))
+  expect(await load(link(A, 'bb', 'b.example'))).toEqual([first])
+  expect(await load(link(B, 'bb', 'b.example'))).not.toContain(first)
+  // Два варианта одного сервера спутать легко, поэтому по одной похожести их не связываем.
+  const two = await load(`${link(A, 'aa', 'a.example')}\n${link(A, 'bb', 'b.example')}`)
+  expect(new Set(two).size).toBe(2)
+  expect(new Set([...two, ...(await load(`${link(A, 'cc', 'c.example')}\n${link(A, 'dd', 'd.example')}`))]).size).toBe(4)
+  planBody = LIST
   rmSync(dir, { recursive: true })
 })
