@@ -4,6 +4,7 @@ import https from 'node:https'
 import os from 'node:os'
 import { JUMP_MS, median } from '../../shared/metrics.ts'
 import { guarded, type Split } from '../../shared/split.ts'
+import type { HistoryEnd } from '../../shared/history.ts'
 import type { ConnectionView, LogEntry, Ping, Traffic, VpnMode, VpnPhase } from '../../shared/vpn.ts'
 import { CoreProcess, reservePorts, type Outbound, type RouteAccess } from '../core/coreProcess.ts'
 import { processesOf, usesWebKit, WEBKIT } from '../mac/apps.ts'
@@ -50,6 +51,10 @@ export interface SessionDeps {
   adviceMs?: number
   /** Сервер подвёл во время работы: дело было в нём, а не в интернете. */
   onFailure(id: string): void
+  /** Заработал другой сервер. end — почему закончил прежний, если подвёл он. */
+  onServer(server: Candidate, how: 'connected' | 'switched' | 'replaced', end?: HistoryEnd): void
+  /** VPN выключен. end — если не человеком. */
+  onOff(end?: HistoryEnd): void
   /** Важное событие, о котором стоит сообщить, даже если окно закрыто. */
   notify(text: string): void
 }
@@ -305,6 +310,7 @@ export class Session {
       try {
         await this.#connect(mode, preferId, force)
         this.#since = Date.now()
+        this.#d.onServer(this.#active!, 'connected')
         this.#set('on')
         this.#note(`Подключено: ${this.#active!.name}`, 'good')
         void this.#observe()
@@ -650,7 +656,7 @@ export class Session {
     if (!this.#d.settings().autoSwitch) return
     const good = await this.#aliveReserve()
     if (!good || this.#abort.signal.aborted) return
-    await this.#switch(good, `«${this.#active!.name}» теряет запросы`)
+    await this.#switch(good, 'shaky')
   }
 
   async #aliveReserve(): Promise<Candidate | null> {
@@ -687,7 +693,7 @@ export class Session {
       }
       return
     }
-    if (reserve) return this.#switch(reserve, `«${active.name}» не отвечает`)
+    if (reserve) return this.#switch(reserve, 'died')
 
     // Запасные тоже молчат, а интернет есть: ищем дальше по списку.
     const first = this.#phase !== 'searching'
@@ -698,7 +704,7 @@ export class Session {
     if (this.#abort.signal.aborted) return
     if (found) {
       if (found.id !== active.id) this.#d.onFailure(active.id)
-      return this.#switched(found, `«${active.name}» не отвечает`)
+      return this.#switched(found, active, 'died')
     }
     await this.#launch(active, this.#spare(active, all))
     if (first) {
@@ -711,7 +717,7 @@ export class Session {
     return all.filter((c) => (this.#dead.get(c.id) ?? 0) < Date.now() - 120_000)
   }
 
-  async #switch(to: Candidate, why: string) {
+  async #switch(to: Candidate, end: 'died' | 'shaky') {
     this.#set('switching')
     const from = this.#active!
     this.#d.onFailure(from.id)
@@ -719,10 +725,12 @@ export class Session {
     // Прежний сервер остаётся в запасе последним: вдруг он оживёт раньше остальных.
     const reserves = this.#spare(to, [...this.#reserves.filter((c) => c.id !== to.id), ...all])
     await this.#launch(to, reserves.length ? reserves : [from])
-    this.#switched(to, why)
+    this.#switched(to, from, end)
   }
 
-  #switched(to: Candidate, why: string) {
+  #switched(to: Candidate, from: Candidate, end: 'died' | 'shaky') {
+    const why = `«${from.name}» ${end === 'died' ? 'не отвечает' : 'теряет запросы'}`
+    if (to.id !== from.id) this.#d.onServer(to, 'replaced', end)
     this.#pings = [...this.#pings, { t: Date.now(), ms: null, shaky: false, switched: true }].slice(-HISTORY)
     this.#exit = null
     this.#set('on')
@@ -778,7 +786,7 @@ export class Session {
       this.#abort.abort()
       const clean = await this.#teardown(keep)
       await this.checkHold()
-      this.#finish(clean || this.#held ? 'Туннель закрылся, VPN выключен. Подключитесь снова' : 'Туннель закрылся с ошибкой. Если сайты не открываются, завершите «Тоннель» и запустите снова')
+      this.#finish(clean || this.#held ? 'Туннель закрылся, VPN выключен. Подключитесь снова' : 'Туннель закрылся с ошибкой. Если сайты не открываются, завершите «Тоннель» и запустите снова', 'lost')
       this.#d.notify('Туннель закрылся, VPN выключен')
     })
   }
@@ -808,6 +816,7 @@ export class Session {
       this.#dead.delete(to.id)
       this.#pings = []
       this.#exit = null
+      this.#d.onServer(to, 'switched')
       this.#set('on')
       this.#note(`Переключено на «${to.name}»`, 'good')
       void this.#identify()
@@ -856,7 +865,8 @@ export class Session {
     })
   }
 
-  #finish(error: string | null) {
+  #finish(error: string | null, end?: HistoryEnd) {
+    this.#d.onOff(end)
     this.#since = null
     this.#active = null
     this.#reserves = []

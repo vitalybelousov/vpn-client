@@ -1,3 +1,4 @@
+import type { HistoryView } from './history.ts'
 import type { PlanView } from './plan.ts'
 import type { AppChoice, InstalledApp, Route, Split } from './split.ts'
 
@@ -126,6 +127,8 @@ export interface AppState {
   /** Чем закончился последний подбор. */
   searchNote: { text: string; bad: boolean; bestId?: string } | null
   speed: SpeedView | null
+  /** Какие серверы и сколько работали за последнюю неделю, новые впереди. */
+  history: HistoryView[]
   prefs: { mode: VpnMode; autoSwitch: boolean; russianDirect: boolean; split: Split }
   update: UpdateView | null
 }

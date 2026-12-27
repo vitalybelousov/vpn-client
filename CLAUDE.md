@@ -32,6 +32,8 @@ VPN-клиент для Mac (Apple Silicon): Electron + TypeScript + React и я
 | `src/main/vpn/session.ts` | Подключение: запуск ядра, слежение, переключение, отключение |
 | `src/main/vpn/config.ts` | Настройки для Xray |
 | `src/main/vpn/split.ts` | Правила для сайтов: разбор адресов и порядок |
+| `src/shared/groups.ts` | Части списка серверов и порядок во время проверки |
+| `src/shared/history.ts` | История серверов: записи, сроки, строки по дням |
 | `src/main/vpn/watch.ts` | Проверка сервера по постоянному соединению |
 | `src/main/vpn/advice.ts` | Когда предложить другой сервер |
 | `src/main/engine/`, `src/main/probe/` | Замеры и отсев серверов при подборе |

@@ -1,4 +1,5 @@
 import os from 'node:os'
+import { closed, opened, pruned, type HistoryEnd, type HistoryView, type HistoryWhy } from '../shared/history.ts'
 import { computeMetrics, exclusionReason, isSteady, LOSS_MS, screeningVerdict, stabilityScore } from '../shared/metrics.ts'
 import { DEFAULT_SETTINGS, type Settings } from '../shared/types.ts'
 import { planWarnings, type PlanView } from '../shared/plan.ts'
@@ -20,7 +21,7 @@ import { runAsAdmin } from './mac/tun.ts'
 import { HttpRoute } from './probe/httpRoute.ts'
 import { measureSpeed, SpeedError, type SpeedLimits } from './probe/speed.ts'
 import { parseEndpoint, type Endpoint } from './probe/tunnel.ts'
-import type { Prefs, Quality, Secrets, Store } from './store.ts'
+import type { HistoryRecord, Prefs, Quality, Secrets, Store } from './store.ts'
 import { bindOutbound } from './vpn/config.ts'
 import { Session, type Candidate } from './vpn/session.ts'
 import { AddressError, parseAddress } from './vpn/split.ts'
@@ -81,6 +82,9 @@ export class Controller {
   #cancelSearch = false
   /** Замер скорости и то, через какой сервер он шёл: после смены сервера прежние цифры ни о чём не говорят. */
   #speed: { view: SpeedView; via: string | null; stop: AbortController; done: Promise<void> } | null = null
+  #history: HistoryRecord[]
+  /** Почему подключаемся: сессия об этом не знает. */
+  #why: { why: HistoryWhy; id: string | null } = { why: 'best', id: null }
   #counter = 0
   #timer: NodeJS.Timeout | null = null
   #clock: NodeJS.Timeout | null = null
@@ -93,6 +97,9 @@ export class Controller {
   constructor(o: ControllerOptions) {
     this.#o = o
     this.#prefs = o.store.loadPrefs()
+    // Прошлый сеанс мог оборваться. Сколько сервер проработал, видно по последней отметке.
+    const { items, seen } = o.store.loadHistory()
+    this.#history = pruned(closed(items, seen), Date.now())
     const ep = (url: string) => Object.assign(parseEndpoint(url, 'https'), { ca: trustedRoots(o.test?.ca) })
     this.#endpoint = ep(o.test?.probeUrl ?? PROBE_URL)
     this.#speedEndpoint = ep(o.test?.speedUrl ?? SPEED_URL)
@@ -114,6 +121,8 @@ export class Controller {
       },
       onChange: () => this.#touch(),
       onFailure: (id) => this.#noteFailure(id),
+      onServer: (server, how, end) => this.#noteServer(server.id, how, end),
+      onOff: (end) => this.#setHistory(closed(this.#history, Date.now(), end)),
       notify: o.notify,
     })
   }
@@ -151,6 +160,7 @@ export class Controller {
    */
   async tick(now = Date.now()): Promise<void> {
     this.#warn(now)
+    if (this.#history[0]?.to === null) this.#setHistory(this.#history)
     const s = this.#secrets
     if (!s?.url || this.#sourceBusy || this.#search || this.#preparing) return
     if (!['off', 'on'].includes(this.#session.phase)) return
@@ -302,6 +312,7 @@ export class Controller {
         if (this.#secrets.last === same.fp) this.#secrets.last = fp
         const failed = this.#secrets.failed?.[same.fp]
         if (failed) this.#secrets.failed![fp] = failed
+        if (this.#history.some((x) => x.fp === same.fp)) this.#setHistory(this.#history.map((x) => (x.fp === same.fp ? { ...x, fp } : x)))
       }
       const id = same?.id ?? `n${++this.#counter}`
       next.set(id, { ...n, id, order, fp, state: { id, name: n.name, status: 'idle', screening: null, series: null } })
@@ -330,11 +341,31 @@ export class Controller {
     if (!free.ok) return free
     this.#entries.clear()
     this.#secrets = null
+    this.#history = []
     this.#searchNote = null
     this.#sourceError = null
     this.#o.store.clear()
     this.#touch()
     return { ok: true }
+  }
+
+  // ───────────── история ─────────────
+
+  #setHistory(items: HistoryRecord[]) {
+    this.#history = items
+    this.#o.store.saveHistory({ items, seen: Date.now() })
+  }
+
+  #noteServer(id: string, how: 'connected' | 'switched' | 'replaced', end?: HistoryEnd) {
+    const e = this.#entries.get(id)
+    if (!e) return
+    const why = how !== 'connected' ? how : this.#why.why === 'user' && this.#why.id !== id ? 'fallback' : this.#why.why
+    this.#setHistory(opened(this.#history, { fp: e.fp, name: e.name, at: Date.now(), to: null, why }, end))
+  }
+
+  #historyView(): HistoryView[] {
+    const ids = new Map([...this.#entries.values()].map((e) => [e.fp, e.id]))
+    return this.#history.map(({ fp, ...x }) => ({ ...x, id: ids.get(fp) ?? null }))
   }
 
   // ───────────── порядок серверов ─────────────
@@ -375,7 +406,11 @@ export class Controller {
 
   // ───────────── подключение ─────────────
 
-  async connect(id: string | null, force = false): Promise<Reply> {
+  connect(id: string | null, force = false): Promise<Reply> {
+    return this.#connect(id, force, id ? 'user' : 'best')
+  }
+
+  async #connect(id: string | null, force: boolean, why: HistoryWhy): Promise<Reply> {
     if (id || !this.#session.connected) await this.stopSpeed()
     if (this.#session.connected) {
       if (!id) return { ok: true }
@@ -394,6 +429,7 @@ export class Controller {
         if (![...this.#entries.values()].some((e) => this.#quality(e)?.ok)) return { ok: false, error: 'Ни один сервер не ответил. Проверьте интернет или обновите подписку' }
       }
     }
+    this.#why = { why, id }
     const ok = await this.#session.connect(this.#prefs.mode, id, force)
     if (ok) this.#rememberLast()
     return { ok: true }
@@ -498,7 +534,7 @@ export class Controller {
     if (!this.#session.connected) return { ok: true }
     const id = this.#session.view().server?.id ?? null
     await this.#session.disconnect(true)
-    return this.connect(id && this.#entries.has(id) ? id : null)
+    return this.#connect(id && this.#entries.has(id) ? id : null, false, 'again')
   }
 
   /** Снимает защиту, которая осталась после сбоя. */
@@ -698,7 +734,7 @@ export class Controller {
   /** Подключается к тому же серверу, что и до перезапуска. */
   async resume() {
     const last = [...this.#entries.values()].find((e) => e.fp === this.#secrets?.last)
-    if (last) await this.connect(last.id)
+    if (last) await this.#connect(last.id, false, 'again')
   }
 
   refreshView() {
@@ -752,6 +788,7 @@ export class Controller {
       search: this.#searchView(),
       searchNote: this.#searchNote,
       speed: this.#speed && this.#speed.via === (this.#session.view().server?.id ?? null) ? this.#speed.view : null,
+      history: this.#historyView(),
       prefs: this.#prefs,
       update: this.#o.updater?.view() ?? null,
     })

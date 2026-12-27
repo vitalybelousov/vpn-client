@@ -1,5 +1,6 @@
 import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
+import type { HistoryItem } from '../shared/history.ts'
 import type { Warned } from '../shared/plan.ts'
 import { NO_SPLIT, type AppRule, type Route, type SiteRule, type Split } from '../shared/split.ts'
 import type { Plan } from './import/plan.ts'
@@ -46,6 +47,15 @@ export interface Secrets {
   warned?: Warned
 }
 
+/** Запись истории. Сервер узнаём по отпечатку. */
+export type HistoryRecord = HistoryItem & { fp: string }
+
+export interface History {
+  items: HistoryRecord[]
+  /** Когда приложение в последний раз было живо: по этому времени закрываем запись, оборванную аварией. */
+  seen: number
+}
+
 export interface Prefs {
   mode: 'proxy' | 'tun'
   autoSwitch: boolean
@@ -82,6 +92,7 @@ function writeAtomic(file: string, data: string | Buffer) {
 export class Store {
   #secret: string
   #prefs: string
+  #history: string
   #cipher: Cipher
   /** Файл есть, но прочитать его не вышло: например, доступ к «Связке ключей» не дали. */
   locked = false
@@ -89,6 +100,7 @@ export class Store {
   constructor(dir: string, cipher: Cipher) {
     this.#secret = path.join(dir, 'subscription.bin')
     this.#prefs = path.join(dir, 'settings.json')
+    this.#history = path.join(dir, 'history.bin')
     this.#cipher = cipher
   }
 
@@ -125,6 +137,26 @@ export class Store {
 
   clear() {
     rmSync(this.#secret, { force: true })
+    rmSync(this.#history, { force: true })
+  }
+
+  /** История лежит отдельно от подписки: она пишется каждую минуту, и повредить подписку при этом нельзя. */
+  loadHistory(): History {
+    try {
+      const d = JSON.parse(this.#cipher.decrypt(readFileSync(this.#history))) as History
+      const items = d.items.filter((x) => typeof x.at === 'number' && typeof x.name === 'string' && typeof x.fp === 'string')
+      return { items, seen: Number(d.seen) || 0 }
+    } catch {
+      return { items: [], seen: 0 }
+    }
+  }
+
+  saveHistory(h: History) {
+    try {
+      if (this.#cipher.available()) writeAtomic(this.#history, this.#cipher.encrypt(JSON.stringify(h)))
+    } catch {
+      // История проживёт до закрытия приложения.
+    }
   }
 
   loadPrefs(): Prefs {

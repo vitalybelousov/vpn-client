@@ -9,3 +9,4 @@ export const Close = () => <Svg><path d="m3.8 3.8 8.4 8.4m0-8.4-8.4 8.4" /></Svg
 export const Search = () => <Svg><circle cx="7" cy="7" r="4.5" /><path d="m10.4 10.4 3.1 3.1" /></Svg>
 export const Check = () => <Svg><path d="m3.2 8.4 3.2 3.2 6.4-7" /></Svg>
 export const Next = () => <Svg size={12}><path d="m6 3 5 5-5 5" /></Svg>
+export const Past = () => <Svg><path d="M2.6 8a5.4 5.4 0 1 0 1.6-3.8L2.5 5.8M2.5 2.7v3.1h3.1M8 5v3.2l2.2 1.3" /></Svg>

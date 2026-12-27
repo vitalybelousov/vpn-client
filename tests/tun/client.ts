@@ -92,6 +92,14 @@ const connect = async (mode: VpnMode, name: string | null = NL) => {
 }
 
 try {
+  await test('история: кто работал, почему сменился, и всё это переживает перезапуск', async () => {
+    const a = await connect('proxy'); await a.c.connect(a.id(SE)); await world('/kill?i=3'); await a.until(() => a.con().phase === 'on' && a.con().server!.name !== SE); const next = a.con().server!.name
+    const brief = (x: App) => x.c.state().history.map((h) => [h.name, h.why, h.end ?? null, h.to === null])
+    const was = [[next, 'replaced', null, true], [SE, 'switched', 'died', false], [NL, 'user', null, false]]; assert.deepEqual(brief(a), was); assert.equal(a.c.state().history[0]!.id, a.id(next))
+    // Как при обновлении: приложение закрылось, открылось и вернуло подключение само.
+    await a.c.shutdown(); const b = await app(a.dir); assert.equal(b.c.state().history[0]!.to === null, false); await b.c.resume(); assert.equal(b.con().phase, 'on'); assert.deepEqual(brief(b), was)
+    await b.c.disconnect(); await b.c.connect(null); assert.equal(b.c.state().history.length, 4); assert.equal(b.c.state().history[0]!.why, 'best'); await b.c.forget(); assert.deepEqual(b.c.state().history, []); assert.deepEqual((await app(a.dir)).c.state().history, []); await b.c.shutdown()
+  })
   await test('прокси: браузер идёт через VPN, настройки возвращаются', async () => {
     setMac((s) => { s.services[0].proxy.web = { on: false, server: 'old.corp', port: 3128 }; s.services[0].bypass = ['*.corp'] })
     assert.equal(await browser('https://lavka.ru/'), info.me)
