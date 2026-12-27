@@ -49,6 +49,9 @@ const S = (info.servers as string[]).slice(0, 4)
 const NL = '🇳🇱 Нидерланды', DE = '🇩🇪 Германия', FI = '🇫🇮 Финляндия', SE = '🇸🇪 Швеция'
 const cipher = { available: () => true, encrypt: (t: string) => Buffer.from(t).map((b) => b ^ 90) as Buffer, decrypt: (d: Buffer) => Buffer.from(d.map((b) => b ^ 90)).toString() }
 
+/** Что осталось от туннеля, если проверка не прошла. Состояние Z: ядро убито, но система ещё не убрала его из списка. */
+const remains = () => new Promise<string>((r) => execFile('ps', ['-eo', 'pid,ppid,stat,etimes,args'], (_e, o) => r([Object.keys(os.networkInterfaces()).join(), ...o.split('\n').filter((l) => /onnel/.test(l) && !/linux-x64/.test(l)).map((l) => l.slice(0, 140))].join('\n'))))
+
 export async function app(dir = mkdtempSync(path.join(os.tmpdir(), 'тест клиента ')), coreSha256: string | null = null, more: { adviceMs?: number } = {}) {
   let state!: AppState
   const notes: string[] = []
@@ -59,7 +62,7 @@ export async function app(dir = mkdtempSync(path.join(os.tmpdir(), 'тест к�
     onState: (s) => (state = s), notify: (t) => notes.push(t),
   })
   await c.start()
-  const until = async (f: () => boolean, ms = 20_000) => { const end = Date.now() + ms; while (!f()) { if (Date.now() > end) throw new Error(`Не дождались: ${f} | ${JSON.stringify(c.state().connection.log.slice(0, 4))}`); await sleep(30) } }
+  const until = async (f: () => boolean, ms = 20_000) => { const end = Date.now() + ms; while (!f()) { if (Date.now() > end) { const { phase, error, log } = c.state().connection; throw new Error(`Не дождались: ${f} | ${JSON.stringify({ phase, error, log: log.slice(0, 4) })}\n${await remains()}`) }; await sleep(30) } }
   const id = (name: string) => c.state().servers.find((s) => s.name === name)!.id
   const con = () => c.state().connection
   return { c, dir, guard, notes, until, id, con, get state() { return state } }
