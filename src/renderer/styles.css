@@ -43,7 +43,9 @@ progress::-webkit-progress-value { background: var(--ink); border-radius: 2px; t
 .phase-starting, .phase-switching, .phase-searching, .phase-stopping { --state: var(--amber); }
 .phase-offline, .phase-lost { --state: var(--red); }
 
-.portal { width: 100%; color: var(--state); flex: none; }
+/* Когда окно низкое, уменьшается рисунок, а не строки под ним. */
+.portal { width: 100%; color: var(--state); flex: 0 1000 auto; min-height: 64px; }
+.panel > :not(.portal, .live) { flex-shrink: 0; }
 .arch { fill: none; stroke: var(--stone); stroke-linecap: round; }
 .arch-1 { stroke: #3a4e6b; } .arch-2 { stroke: #425979; } .arch-3 { stroke: #4b6588; } .arch-4 { stroke: #557297; } .arch-5 { stroke: #6080a7; }
 .lamps { fill: #22304a; }
@@ -86,7 +88,7 @@ progress::-webkit-progress-value { background: var(--ink); border-radius: 2px; t
 .trouble button { margin-top: 8px; background: transparent; border-color: #7a4a4a; }
 .trouble button:hover:not(:disabled) { background: #4a2a2e; }
 
-.live { margin-top: 20px; min-height: 0; }
+.live { margin: 16px 0 8px; min-height: 0; overflow-y: auto; -webkit-app-region: no-drag; }
 .pulse p { display: flex; align-items: baseline; gap: 4px; }
 .pulse b { font-size: 20px; font-weight: 650; font-variant-numeric: tabular-nums; }
 .pulse p .dim { margin-left: auto; font-size: 12px; }
@@ -95,10 +97,11 @@ progress::-webkit-progress-value { background: var(--ink); border-radius: 2px; t
 .pulse .shaky { fill: var(--amber); }
 .pulse .miss { fill: var(--red); }
 .pulse .cut { fill: var(--wall-dim); }
-.live dl { display: grid; gap: 8px; font-size: 13px; }
-.live dl > div { display: grid; grid-template-columns: 92px minmax(0, 1fr); }
+.live dl { display: grid; gap: 6px; font-size: 13px; }
+.live dl > div { display: grid; grid-template-columns: 100px minmax(0, 1fr); }
 .live dt { color: var(--dim); }
 .live dd { min-width: 0; user-select: text; }
+.live .sent { margin-left: 8px; }
 .reserve { display: flex; gap: 8px; }
 .reserve .dim { margin-left: auto; white-space: nowrap; }
 

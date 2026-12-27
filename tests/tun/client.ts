@@ -206,6 +206,18 @@ try {
     const a = await connect('tun'); const t = Date.now(); for (let i = 0; i < 10; i++) { const n = await new Promise<number>((r) => { let n = 0; https.get('https://site.test/big', { agent: false, ca: info.ca }, (x) => { x.on('data', (b) => (n += b.length)); x.on('end', () => r(n)); x.on('error', () => r(-1)) }) }); assert.equal(n, 20 << 20) }
     console.log('   200 МБ за', ((Date.now() - t) / 1000).toFixed(1), 'с'); assert.equal(a.con().server!.name, NL); assert.ok(a.con().pings.every((p) => p.ms !== null)); await a.c.shutdown()
   })
+  for (const mode of ['proxy', 'tun'] as const) await test(`${mode}: счётчик трафика считает только VPN и переживает смену сервера`, async () => {
+    const load = (host: string) => mode === 'tun'
+      ? new Promise<number>((r) => { https.get(`https://${host}/big`, { agent: false, ca: info.ca, checkServerIdentity: () => undefined }, (x) => { let n = 0; x.on('data', (b) => (n += b.length)); x.on('end', () => r(n)) }).on('error', () => r(-1)) })
+      : new Promise<number>((r) => execFile('curl', ['-sk', '--http1.1', '-m', '20', '-o', '/dev/null', '-w', '%{size_download}', '-x', `http://127.0.0.1:${mac().services[0].proxy.secureweb.port}`, `https://${host}/big`], (_e, out) => r(Number(out))))
+    const MB = 1 << 20, big = 20 * MB, near = (n: number, want: number) => assert.ok(n >= want && n < want + MB, `${n} вместо ${want}`)
+    const a = await connect(mode); await a.until(() => a.con().traffic !== null); await sleep(6000); assert.ok(a.con().traffic!.down < 100_000, `проверки попали в счёт: ${a.con().traffic!.down}`)
+    assert.equal(await load('site.test'), big); await sleep(4500); near(a.con().traffic!.down, big); assert.ok(a.con().traffic!.up < MB)
+    await a.c.connect(a.id(SE)); assert.equal(a.con().server!.name, SE); near(a.con().traffic!.down, big)
+    assert.equal(await load('site.test'), big); await a.c.connect(a.id(NL)); near(a.con().traffic!.down, 2 * big)
+    await a.c.setPrefs({ russianDirect: true }); await sleep(1500); assert.equal(await load('lavka.ru'), big); await sleep(4500); near(a.con().traffic!.down, 2 * big); console.log('   насчитано', JSON.stringify(a.con().traffic))
+    await a.c.disconnect(); await a.c.connect(a.id(NL)); assert.ok((a.con().traffic?.down ?? 0) < 100_000, 'новое подключение начинается с нуля'); await a.c.shutdown()
+  })
   if (only === 'ДЕРЖАТЬ') { await connect(process.argv[3] as VpnMode); console.log('ПОДКЛЮЧЕНО'); await sleep(1e8) }
   console.log(`\nПройдено: ${passed}`)
 } catch { process.exitCode = 1 }

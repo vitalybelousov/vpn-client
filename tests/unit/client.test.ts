@@ -9,7 +9,7 @@ import { parseBypass, parseDns, parseInterface, parseProxy, parseServices } from
 import { q } from '../../src/main/mac/shell.ts'
 import { tunScript } from '../../src/main/mac/tun.ts'
 import { Store, type Secrets } from '../../src/main/store.ts'
-import { bindOutbound, buildTunConfig, buildTunnelConfig, DIRECT_ID, directOutbound, hostNames, RUSSIAN_DOMAINS, UPSTREAM_DNS } from '../../src/main/vpn/config.ts'
+import { bindOutbound, buildTunConfig, buildTunnelConfig, DIRECT_ID, directOutbound, hostNames, RUSSIAN_DOMAINS, STATS_ID, statsOutbound, UPSTREAM_DNS } from '../../src/main/vpn/config.ts'
 import { coreBinary, Lab, type Kind } from '../lab/lab.ts'
 
 test('ответы networksetup и route разбираются так, как их пишет macOS', () => {
@@ -43,7 +43,7 @@ test('ядро принимает конфигурацию подключени�
   const lab = await Lab.create(kinds.map((k) => ({ id: k, kind: k })))
   try {
     for (const iface of [null, 'lo']) {
-      const list = [...kinds.map((k) => ({ id: k as string, outbound: bindOutbound(parseLink(lab.link(k)).outbound, iface) })), { id: DIRECT_ID, outbound: directOutbound(iface) }]
+      const list = [...kinds.map((k) => ({ id: k as string, outbound: bindOutbound(parseLink(lab.link(k)).outbound, iface) })), { id: DIRECT_ID, outbound: directOutbound(iface) }, { id: STATS_ID, outbound: statsOutbound() }]
       const entries = list.map((e, i): CoreEntry => ({ ...e, tag: i + 1, access: { id: e.id, host: '127.0.0.1', port: 30000 + i, user: 'u', pass: 'p' } }))
       const ports = iface ? { link: { port: 31000, id: 'b831381d-6324-4d53-ad4f-8cda48b30811' } } : { http: 31000 }
       const cfg = buildTunnelConfig(entries, { activeId: 'trojan-tls', ports, iface, hosts: { 'a.example': ['192.0.2.1'] }, upstreamDns: UPSTREAM_DNS, localDns: ['192.168.1.1'], directDomains: RUSSIAN_DOMAINS }) as any
@@ -53,6 +53,10 @@ test('ядро принимает конфигурацию подключени�
       expect(cfg.routing.rules.at(-1)).toMatchObject({ outboundTag: 'out-10', network: 'tcp,udp' })
       for (const i of cfg.inbounds) expect(i.listen).toBe('127.0.0.1')
       expect(JSON.stringify(cfg)).not.toMatch(/"api"|HandlerService/)
+      // Счётчики доступны только через вход с паролем, отдельного порта у них нет.
+      expect(cfg.metrics).toEqual({ tag: 'out-14' })
+      expect(cfg.outbounds.some((o: any) => o.tag === 'out-14')).toBe(false)
+      expect(cfg.inbounds.filter((i: any) => !i.settings.accounts).map((i: any) => i.tag)).toEqual(['main'])
     }
   } finally {
     await lab.close()

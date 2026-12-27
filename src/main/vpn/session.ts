@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import dns from 'node:dns/promises'
 import https from 'node:https'
 import os from 'node:os'
-import type { ConnectionView, LogEntry, Ping, VpnMode, VpnPhase } from '../../shared/vpn.ts'
+import type { ConnectionView, LogEntry, Ping, Traffic, VpnMode, VpnPhase } from '../../shared/vpn.ts'
 import { CoreProcess, reservePorts, type Outbound, type RouteAccess } from '../core/coreProcess.ts'
 import type { Guard } from '../mac/guard.ts'
 import {
@@ -11,7 +11,8 @@ import {
 import { MacError, run } from '../mac/shell.ts'
 import { startTun, tunIsUp, type TunHandle } from '../mac/tun.ts'
 import type { Endpoint } from '../probe/tunnel.ts'
-import { bindOutbound, buildTunnelConfig, DIRECT_ID, directOutbound, hostNames, RUSSIAN_DOMAINS, UPSTREAM_DNS, type LocalPorts, type TunnelPlan } from './config.ts'
+import { bindOutbound, buildTunnelConfig, DIRECT_ID, directOutbound, hostNames, RUSSIAN_DOMAINS, STATS_ID, statsOutbound, UPSTREAM_DNS, type LocalPorts, type TunnelPlan } from './config.ts'
+import { readTraffic } from './traffic.ts'
 import { fetchThrough, reachable, Watch } from './watch.ts'
 
 export interface Candidate {
@@ -84,6 +85,9 @@ export class Session {
   #watches = new Map<string, Watch>()
   #pings: Ping[] = []
   #exit: ConnectionView['exit'] = null
+  #traffic: Traffic | null = null
+  /** Сколько прошло через прежние запуски ядра: после перезапуска оно считает с нуля. */
+  #earlier: Traffic = { down: 0, up: 0 }
   #tun: TunHandle | null = null
   #log: LogEntry[] = []
   #dead = new Map<string, number>()
@@ -129,7 +133,7 @@ export class Session {
     }
     return {
       phase: this.#phase, mode: this.#mode, error: this.#error, since: this.#since, server: this.#active ? { id: this.#active.id, name: this.#active.name } : null,
-      reserves: this.#reserves.map(reserve), pings: this.#pings, exit: this.#exit, log: this.#log,
+      reserves: this.#reserves.map(reserve), pings: this.#pings, exit: this.#exit, traffic: this.#traffic, log: this.#log,
     }
   }
 
@@ -159,6 +163,8 @@ export class Session {
     this.#mode = mode
     this.#pings = []
     this.#exit = null
+    this.#traffic = null
+    this.#earlier = { down: 0, up: 0 }
     this.#dead.clear()
     this.#active = this.#d.candidates().find((c) => c.id === preferId) ?? null
     this.#set('starting')
@@ -302,6 +308,8 @@ export class Session {
   async #launch(active: Candidate, reserves: Candidate[]) {
     this.#run.abort()
     this.#run = new AbortController()
+    await this.#count()
+    this.#earlier = this.#traffic ?? this.#earlier
     const old = this.#core
     this.#core = null
     await old?.stop()
@@ -312,7 +320,7 @@ export class Session {
       directDomains: this.#d.settings().russianDirect ? RUSSIAN_DOMAINS : [],
     }
     const routes = [active, ...reserves].map((c) => ({ id: c.id, outbound: bindOutbound(c.outbound, iface) }))
-    routes.push({ id: DIRECT_ID, outbound: directOutbound(iface) })
+    routes.push({ id: DIRECT_ID, outbound: directOutbound(iface) }, { id: STATS_ID, outbound: statsOutbound() })
     for (let attempt = 0; ; attempt++) {
       const core = new CoreProcess(this.#d.coreBinary, (entries) => buildTunnelConfig(entries, plan))
       try {
@@ -345,6 +353,17 @@ export class Session {
     if (this.#active) await this.#launch(this.#active, this.#reserves)
   }
 
+  /** Обновляет счётчик трафика. Если ядро не ответило, остаётся прежнее число. */
+  async #count() {
+    const core = this.#core
+    if (!core?.running) return
+    const now = await readTraffic(core.route(STATS_ID), core.tag(DIRECT_ID))
+    if (!now || this.#core !== core) return
+    // Вычитание прямого трафика может на миг дать меньше прежнего, но назад счётчик не идёт.
+    const sum = (k: keyof Traffic) => Math.max(this.#traffic?.[k] ?? 0, this.#earlier[k] + now[k])
+    this.#traffic = { down: sum('down'), up: sum('up') }
+  }
+
   /** Под каким адресом нас видно через текущий сервер. Только для показа. */
   async #identify() {
     const core = this.#core
@@ -372,6 +391,7 @@ export class Session {
         this.#reservesAt = started
         for (const c of this.#reserves) void this.#watches.get(c.id)?.check().then(() => this.#d.onChange())
       }
+      void this.#count()
       const watch = this.#active && this.#watches.get(this.#active.id)
       if (watch) {
         const r = await watch.check()

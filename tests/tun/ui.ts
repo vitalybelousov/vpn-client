@@ -31,6 +31,8 @@ page.on('pageerror', (e) => errors.push(e.message))
 page.on('console', (m) => m.type() === 'error' && errors.push(m.text()))
 const shot = async (n: string, dark = false) => { await page.emulateMedia({ colorScheme: dark ? 'dark' : 'light' }); await page.waitForTimeout(150); await page.screenshot({ path: path.join(shots, `${n}.png`) }) }
 const has = (sel: string, text: string, timeout = 30_000) => page.waitForFunction(([s, t]) => document.querySelector(s!)?.textContent?.includes(t!), [sel, text], { timeout })
+/** Строкам о подключении хватает места без прокрутки. */
+const fits = async () => assert.equal(await page.evaluate(() => { const l = document.querySelector('.live')!; return l.scrollHeight - l.clientHeight }), 0, 'строки о подключении не помещаются')
 const step = (t: string) => console.log(`✓ ${t}`)
 try {
   await page.waitForSelector('.welcome'); await shot('c0-welcome')
@@ -38,7 +40,7 @@ try {
   await page.fill('#source', 'https://sub.test/sub'); await page.keyboard.press('Enter'); await page.waitForSelector('.row'); assert.equal(await page.locator('.row').count(), 4); await shot('c2-off'); step('подписка добавлена')
   // Раньше до самого конца подбора у всех строк стояло «не проверен».
   await page.click('text=Найти лучший'); await has('.progress', 'минуту', 60_000); await page.waitForTimeout(800); assert.equal(await page.locator('.row', { hasText: 'не проверен' }).count(), 0); assert.equal(await page.locator('.row .ms small').count(), 4); await shot('c4-live'); await page.click('text=Остановить'); await page.waitForSelector('.progress', { state: 'detached' }); assert.equal(await page.locator('.row .ms small').count(), 4); step('результаты видны прямо во время проверки и остаются после остановки')
-  await page.click('.main'); await has('.status', 'Подключено'); await has('.live', 'Нидерланды'); await page.waitForTimeout(6000); await shot('c3-on'); await shot('c3-on-dark', true); assert.match(await curl(), /^198\.51\.100\.2/); step('подключение одной кнопкой')
+  await page.click('.main'); await has('.status', 'Подключено'); await has('.live', 'Нидерланды'); await curl(); await page.waitForTimeout(12_000); assert.match(await page.innerText('.live dl'), /средний \d+, макс\. \d+ мс[\s\S]*\d+ мс (почти )?(ровно|скачет)[\s\S]*↓ \d/); await shot('c3-on'); await fits(); await shot('c3-on-dark', true); assert.match(await curl(), /^198\.51\.100\.2/); step('подключение одной кнопкой')
   await page.click('text=Найти лучший');
   await has('.progress', 'минуту', 60_000); assert.equal(await page.locator('.row .ms small').count(), 4); await page.waitForTimeout(1500); await shot('c4-search'); await page.waitForSelector('.note.good', { timeout: 60_000 }); await shot('c5-found'); assert.equal(await page.locator('.bars').count(), 4, (await page.locator('.row').evaluateAll((l) => l.map((x) => (x as HTMLElement).innerText + ' | ' + (x as HTMLElement).title))).join('\n')); step('подбор не прервал подключение')
   const other = page.locator('.row:not(.active)').last(); const name = await other.locator('.name').innerText(); await other.click(); await has('.status', name); assert.match(await page.locator('.row.active').innerText(), /Включён/); step(`смена сервера щелчком: ${name}`)
@@ -48,7 +50,7 @@ try {
   await page.click('.main'); await has('.status', 'VPN выключен'); assert.equal(mac().services[0].proxy.secureweb.on, false); step('отключение вернуло настройки')
   await page.click('text=Весь трафик и игры'); await page.click('.main'); await has('.status', 'Подключено'); await page.waitForTimeout(2500); await shot('c9-tun'); step('режим «весь трафик»')
   await world('/internet-off'); await has('.status', 'Нет интернета'); await shot('c10-offline'); await world('/internet-on'); await has('.status', 'Подключено'); step('пропавший интернет вернулся')
-  await page.setViewportSize({ width: 780, height: 600 }); await shot('c11-small'); const over = await page.evaluate(() => [document.documentElement.scrollWidth > innerWidth, document.querySelector('.panel')!.scrollHeight - document.querySelector('.panel')!.clientHeight]); console.log('  переполнение', over)
+  await page.setViewportSize({ width: 780, height: 600 }); await page.waitForTimeout(12_000); await shot('c11-small'); await fits(); const over = await page.evaluate(() => [document.documentElement.scrollWidth > innerWidth, document.querySelector('.panel')!.scrollHeight - document.querySelector('.panel')!.clientHeight]); console.log('  переполнение', over)
   await page.setViewportSize({ width: 960, height: 680 }); assert.ok(existsSync(box))
   // Обновление лежит в «репозитории»: сначала там пусто, потом появляется новая версия.
   const settings = async () => { await page.click('[aria-label="Настройки"]'); await page.waitForSelector('dialog[open]'); await page.click('text=Проверить обновления') }

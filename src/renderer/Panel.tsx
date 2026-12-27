@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { bytes, jitterWord, pingStats } from '../shared/live.ts'
 import type { AppState, ConnectionView, Ping, VpnMode } from '../shared/vpn.ts'
 import { Portal } from './Portal.tsx'
 
@@ -38,6 +39,7 @@ export function Panel({ state, onConnect, onDisconnect, onMode, onLog }: Props) 
     return () => clearInterval(t)
   }, [])
   const last = c.log[0]
+  const ping = pingStats(c.pings)
   return (
     <section className={`panel phase-${scanning ? 'starting' : c.phase}`} aria-label="Подключение">
       <Portal phase={scanning ? 'starting' : c.phase} />
@@ -71,6 +73,9 @@ export function Panel({ state, onConnect, onDisconnect, onMode, onLog }: Props) 
         <div className="live">
           <Pulse pings={c.pings} />
           <dl>
+            <div><dt>Пинг</dt><dd>{ping ? `средний ${Math.round(ping.mean)}, макс. ${Math.round(ping.max)} мс` : '—'}</dd></div>
+            <div title="Насколько соседние ответы сервера отличаются друг от друга. Чем меньше, тем ровнее звонки и игры"><dt>Скачки пинга</dt><dd>{!ping ? '—' : ping.jitter === null ? 'считаю…' : <>{Math.round(ping.jitter)} мс <span className="dim">{jitterWord(ping.jitter)}</span></>}</dd></div>
+            <div title="Прошло через VPN с момента подключения"><dt>Трафик</dt><dd>{c.traffic ? <><span role="img" aria-label="Скачано">↓</span> {bytes(c.traffic.down)} <span className="sent" role="img" aria-label="Отправлено">↑</span> {bytes(c.traffic.up)}</> : '—'}</dd></div>
             <div><dt>Вас видят из</dt><dd>{c.exit && c.phase === 'on' ? <>{c.exit.country ? country.of(c.exit.country) : 'другой страны'} <span className="dim">{c.exit.ip}</span></> : c.phase === 'on' ? 'уточняю…' : '—'}</dd></div>
             <div><dt>Запасные</dt><dd>{c.reserves.length ? c.reserves.map((r) => <span key={r.id} className="reserve">{r.name} <span className="dim">{r.ms !== null ? `${Math.round(r.ms)} мс` : r.checked ? 'молчит' : ''}</span></span>) : 'нет'}</dd></div>
             <div><dt>Через VPN</dt><dd>{c.mode === 'tun' ? 'весь трафик' : 'браузеры и программы'}{c.since && <span className="dim"> {duration(now - c.since)}</span>}</dd></div>
