@@ -605,7 +605,7 @@ export class Controller {
 
   #speedProblem(e: unknown, vpn: boolean): string {
     if (e instanceof SpeedError && e.kind === 'limit') return 'Сервис замера просит подождать. Повторите позже'
-    return vpn ? 'Измерить не удалось. Повторите или выберите другой сервер' : 'Без VPN измерить не удалось: сервис замера не отвечает. Включите VPN и повторите'
+    return vpn ? 'Измерить не удалось. Повторите или выберите другой сервер' : 'Не удалось. Включите VPN и повторите'
   }
 
   async stopSpeed(): Promise<Reply> {
