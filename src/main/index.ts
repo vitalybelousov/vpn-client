@@ -74,10 +74,9 @@ function main() {
 
   app.on('second-instance', show)
   app.on('activate', show)
-  // Двойной щелчок по файлу обновления.
+  // Двойной щелчок по файлу обновления. Подходит ли файл, решает его содержимое, а не имя: отказ должен быть виден в окне.
   app.on('open-file', (e, file) => {
     e.preventDefault()
-    if (!file.endsWith(UPDATE_EXT)) return
     if (updater) {
       updater.open(file)
       show()

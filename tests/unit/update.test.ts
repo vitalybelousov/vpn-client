@@ -98,6 +98,14 @@ test('папка обновлений: недокачанный файл ждё�
   fs.writeFileSync(same, update('0.1.1'))
   expect(u.open(same)).toBe(false)
   expect(u.view()!.error).toMatch(/уже установлена/)
+  // Браузер мог сохранить файл под другим именем, а человек — выбрать не тот.
+  const renamed = path.join(dir, 'Tonnel-0.1.3.bin')
+  fs.writeFileSync(renamed, update('0.1.3'))
+  expect(u.open(renamed)).toBe(true)
+  const photo = path.join(dir, 'фото.png')
+  fs.writeFileSync(photo, 'не то')
+  expect(u.open(photo)).toBe(false)
+  expect(u.view()!.error).toBe('Это не обновление Тоннеля')
 })
 
 /** Подставная команда open: пишет, что открыла, и, если версия «живая», ставит метку запуска. */
