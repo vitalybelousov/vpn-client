@@ -1,7 +1,7 @@
 {
   "name": "tonnel",
   "productName": "Tonnel",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "description": "VPN-клиент с постоянной проверкой серверов и автопереключением",
   "private": true,
   "author": "Tonnel",
