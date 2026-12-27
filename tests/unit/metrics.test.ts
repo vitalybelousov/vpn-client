@@ -56,12 +56,12 @@ test('без успешных проб нет нулевой задержки', 
   expect(m).toMatchObject({ median: null, mean: null, min: null, max: null, p95: null, jitter: null, score: null, success: 0, failurePct: 100 })
 })
 
-test('рейтинг: формула, 2% сбоев добавляют 40 мс', () => {
+test('рейтинг: формула, 2% сбоев добавляют 80 мс', () => {
   const list: P[] = Array.from({ length: 100 }, () => 100)
   expect(computeMetrics(probes(list), 100, 400).score).toBe(100)
   list[10] = 'timeout'
   list[50] = 'timeout'
-  expect(computeMetrics(probes(list), 100, 400).score).toBeCloseTo(140)
+  expect(computeMetrics(probes(list), 100, 400).score).toBeCloseTo(180)
 })
 
 test('стабильные 68–72 мс выигрывают у 50 мс со скачком до 350 на каждой десятой', () => {
@@ -71,6 +71,22 @@ test('стабильные 68–72 мс выигрывают у 50 мс со с�
   expect(r.map((x) => x.node.id)).toEqual(['стабильный', 'скачет'])
   expect(r[1]!.metrics.median).toBe(50)
   expect(r[1]!.metrics.p95).toBe(350)
+})
+
+test('стабильность важнее отклика, но в балансе с ним', () => {
+  const wave = (base: number, lost: number[] = []) => series(Array.from({ length: 130 }, (_, i): P => (lost.includes(i) ? 'timeout' : base + (i % 2) * 4)))
+  const order = (...l: [string, Series][]) => rank(l.map(([id, s], i) => node(id, s, i)), 400, 'k').map((x) => x.node.id)
+  // Ближний теряет ответы и уступает ровному, но очень далёкий за одну ровность не побеждает.
+  expect(order(['ближний с потерями', wave(40, [20, 60, 100])], ['далёкий', wave(260)], ['ровный', wave(110)])).toEqual(['ровный', 'ближний с потерями', 'далёкий'])
+  // При одинаковой ровности решает отклик.
+  expect(order(['дальше', wave(110)], ['ближе', wave(60)])).toEqual(['ближе', 'дальше'])
+})
+
+test('оценка не ниже P95, иначе досрочный отсев выбрасывал бы лучших', () => {
+  for (const list of [[50, 60, 55], [10, 400, 10, 10], [70, 70, 'timeout', 70, 71]] as P[][]) {
+    const m = computeMetrics(probes(list), list.length, 400)
+    expect(m.score).toBeGreaterThanOrEqual(m.p95!)
+  }
 })
 
 test('в рейтинг входят только законченные серии с 95% успехов и определённым jitter', () => {
@@ -87,8 +103,8 @@ test('в рейтинг входят только законченные сер�
 })
 
 test('при равном показателе решают сбои, затем медиана', () => {
-  // 60 + 0 + 0 против 40 + 0 + 20 × 1%.
-  const a = series(Array.from({ length: 100 }, () => 60))
+  // 80 + 0 + 0 против 40 + 0 + 40 × 1%.
+  const a = series(Array.from({ length: 100 }, () => 80))
   const b = series(Array.from({ length: 100 }, (_, i) => (i === 0 ? 'timeout' : 40)))
   const r = rank([node('со сбоем', b, 0), node('без сбоев', a, 1)], 400, 'k')
   expect(r[0]!.metrics.score).toBeCloseTo(r[1]!.metrics.score!)

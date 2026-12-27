@@ -78,6 +78,8 @@ export interface ServerView {
   testing: { progress: number | null } | null
   /** Показатели прошлой проверки: в этой до сервера ещё не дошли. */
   stale: boolean
+  /** Недавно подвёл во время работы, поэтому стоит ниже остальных. */
+  failed: boolean
 }
 
 export interface SearchView {

@@ -120,7 +120,11 @@ try {
       const a = await connect(mode); await sleep(2500); await world('/kill?i=0'); const t = Date.now()
       await a.until(() => a.con().server?.name !== NL && a.con().phase === 'on'); console.log('   переключение за', ((Date.now() - t) / 1000).toFixed(1), 'с →', a.con().server!.name)
       const r = a.con().reserves.map((x) => x.id); assert.equal(new Set(r).size, r.length, 'запасные повторяются'); const seen = await see(); assert.ok(S.slice(1).includes(seen), seen); assert.ok(a.notes.some((n) => n.startsWith('Переключено на')))
-      await world('/start?i=0'); await sleep(4000); assert.notEqual(a.con().server!.name, NL, 'сам вернулся на прежний сервер'); await a.c.shutdown()
+      await world('/start?i=0'); await sleep(4000); assert.notEqual(a.con().server!.name, NL, 'сам вернулся на прежний сервер')
+      // Подбор снова находит его живым, но сутки он стоит после остальных. Это помнится и после перезапуска.
+      const last = (c: App['c']) => { const l = c.state().servers; assert.deepEqual(l.map((s) => s.failed), [false, false, false, true]); assert.equal(l[3]!.name, NL); assert.equal(l[3]!.quality?.tier, 'final') }
+      await a.c.search(); last(a.c); assert.notEqual(a.c.state().searchNote!.bestId, a.id(NL)); await a.c.shutdown()
+      const b = await app(a.dir); last(b.c); await b.c.shutdown()
     })
     await test(`${mode}: сервер завис молча`, async () => {
       const a = await connect(mode); await sleep(2500); await world('/silent?i=0'); const t = Date.now()
@@ -128,7 +132,7 @@ try {
     })
     await test(`${mode}: пропал и вернулся интернет, сервер прежний`, async () => {
       const a = await connect(mode); await sleep(1000); await world('/internet-off'); await a.until(() => a.con().phase === 'offline', 30_000); await sleep(3000); assert.equal(a.con().phase, 'offline')
-      await world('/internet-on'); await a.until(() => a.con().phase === 'on'); assert.equal(a.con().server!.name, NL); assert.equal(await see(), S[0]); await a.c.shutdown()
+      await world('/internet-on'); await a.until(() => a.con().phase === 'on'); assert.equal(a.con().server!.name, NL); assert.equal(await see(), S[0]); assert.ok(a.c.state().servers.every((s) => !s.failed), 'сбой интернета приписан серверу'); await a.c.shutdown()
     })
     await test(`${mode}: умерли все, потом ожил один`, async () => {
       const a = await connect(mode); for (let i = 0; i < 4; i++) await world(`/kill?i=${i}`)

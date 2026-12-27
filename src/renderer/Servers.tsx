@@ -23,8 +23,9 @@ function steadiness(q: QualityView): { level: number; text: string } | null {
   return spread <= 12 ? { level: 4, text: 'ровно' } : spread <= 35 ? { level: 3, text: 'почти ровно' } : spread <= 90 ? { level: 2, text: 'скачет' } : { level: 1, text: 'сильно скачет' }
 }
 
-const hint = (q: QualityView) =>
+const hint = (q: QualityView, failed: boolean) =>
   [
+    failed ? 'Недавно подвёл во время работы, поэтому сутки стоит ниже' : null,
     q.reason ?? null,
     q.median !== null ? `Обычный отклик ${nf.format(q.median)} мс` : null,
     q.p95 !== null ? `в 95% случаев не дольше ${nf.format(q.p95)} мс` : null,
@@ -125,9 +126,9 @@ function Row({ s, active, reserve, disabled, connected, onPick }: { s: ServerVie
   const steady = q?.ok ? steadiness(q) : null
   return (
     <li>
-      <button className={`row ${active ? 'active' : ''} ${q && !q.ok ? 'dead' : ''} ${s.stale ? 'stale' : ''}`} disabled={disabled || active} aria-current={active || undefined} onClick={() => onPick(s.id)} title={q ? hint(q) : 'Ещё не проверен'}>
+      <button className={`row ${active ? 'active' : ''} ${q && !q.ok ? 'dead' : ''} ${s.stale ? 'stale' : ''}`} disabled={disabled || active} aria-current={active || undefined} onClick={() => onPick(s.id)} title={q ? hint(q, s.failed) : 'Ещё не проверен'}>
         <span className="name">{s.name}</span>
-        <span className="tag">{active ? 'Включён' : reserve ? 'Запасной' : ''}</span>
+        <span className="tag">{active ? 'Включён' : reserve ? 'Запасной' : s.failed ? 'Был сбой' : ''}</span>
         <span className="act">{connected ? 'Переключить' : 'Подключить'}</span>
         <span className="steady">
           {s.testing && s.testing.progress !== null ? <progress max={1} value={s.testing.progress} aria-label="Проверка" />

@@ -42,6 +42,8 @@ export interface SessionDeps {
   whoami: Endpoint
   upstreamDns?: string[]
   onChange(): void
+  /** Сервер подвёл во время работы, и его пришлось сменить: дело было в нём, а не в интернете. */
+  onFailure(id: string): void
   /** Важное событие, о котором стоит сообщить, даже если окно закрыто. */
   notify(text: string): void
 }
@@ -563,7 +565,10 @@ export class Session {
     const rest = this.#spareAll(all)
     const found = await this.#pick(rest.length ? rest.slice(0, MAX_TRIED) : all.slice(0, MAX_TRIED), all).catch(() => null)
     if (this.#abort.signal.aborted) return
-    if (found) return this.#switched(found, `«${active.name}» не отвечает`)
+    if (found) {
+      if (found.id !== active.id) this.#d.onFailure(active.id)
+      return this.#switched(found, `«${active.name}» не отвечает`)
+    }
     await this.#launch(active, this.#spare(active, all))
     if (first) {
       this.#note('Интернет есть, но серверы не отвечают. Продолжаю искать', 'bad')
@@ -578,6 +583,7 @@ export class Session {
   async #switch(to: Candidate, why: string) {
     this.#set('switching')
     const from = this.#active!
+    this.#d.onFailure(from.id)
     const all = this.#d.candidates()
     // Прежний сервер остаётся в запасе последним: вдруг он оживёт раньше остальных.
     const reserves = this.#spare(to, [...this.#reserves.filter((c) => c.id !== to.id), ...all])
