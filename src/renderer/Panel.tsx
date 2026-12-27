@@ -5,6 +5,7 @@ import { megabits } from '../shared/live.ts'
 import { nameList, splitSummary } from '../shared/split.ts'
 import type { AppState, ConnectionView, Ping, SpeedView, VpnMode } from '../shared/vpn.ts'
 import { Confirm } from './Confirm.tsx'
+import { History } from './History.tsx'
 import { Next } from './icons.tsx'
 import { Portal } from './Portal.tsx'
 
@@ -49,7 +50,6 @@ export function Panel({ state, onConnect, onDisconnect, onSwitch, onDismissAdvic
     const t = setInterval(() => setNow(Date.now()), 10_000)
     return () => clearInterval(t)
   }, [])
-  const last = c.log[0]
   const guard = c.guard
   const held = off && !scanning && guard?.state === 'held'
   const names = guard ? nameList(guard.apps) : ''
@@ -119,17 +119,12 @@ export function Panel({ state, onConnect, onDisconnect, onSwitch, onDismissAdvic
             <div title="Прошло через VPN с момента подключения. Проверки серверов и замер скорости сюда не входят"><dt>Трафик</dt><dd>{c.traffic ? <><span role="img" aria-label="Скачано">↓</span> {volume(c.traffic.down)} <span className="sent" role="img" aria-label="Отправлено">↑</span> {volume(c.traffic.up)}</> : '—'}</dd></div>
             <Speed speed={state.speed} disabled={c.phase !== 'on' || state.search !== null} onSpeed={onSpeed} />
             <div><dt>Вас видят из</dt><dd>{c.exit && c.phase === 'on' ? <>{c.exit.country ? country.of(c.exit.country) : 'другой страны'} <span className="dim">{c.exit.ip}</span></> : c.phase === 'on' ? 'уточняю…' : '—'}</dd></div>
-            <div><dt>Запасные</dt><dd>{c.reserves.length ? c.reserves.map((r) => <span key={r.id} className="reserve" title={r.name}><span className="name">{r.name}</span> <span className="dim">{r.ms !== null ? `${Math.round(r.ms)} мс` : r.checked ? 'молчит' : ''}</span></span>) : 'нет'}</dd></div>
             {guard && <div><dt>Защита</dt><dd>{guard.state === 'failed' ? <span className="wrong">не включилась</span> : <span title={`Если VPN прервётся, эти программы останутся без интернета: ${guard.apps.join(', ')}`}>{names}</span>}</dd></div>}
-            <div><dt>Через VPN</dt><dd><button className="inline" onClick={onSplit} title="Выбрать сайты и программы">{what}</button>{c.since && <span className="dim"> {duration(now - c.since)}</span>}</dd></div>
+            <div><dt>Через VPN</dt><dd><button className="inline" onClick={onSplit} title="Выбрать сайты и программы">{what}</button></dd></div>
           </dl>
         </div>
       )}
-      {last && (
-        <button className={`event tone-${last.tone}`} onClick={onLog} title="Все события">
-          <time>{clock.format(last.at)}</time><span>{last.text}</span>
-        </button>
-      )}
+      <History state={state} now={now} onPick={onSwitch} onLog={onLog} />
     </section>
   )
 }

@@ -5,7 +5,8 @@ import type { AppState, Bridge, Reply } from '../shared/vpn.ts'
 import { Confirm } from './Confirm.tsx'
 import { Offer, TITLE } from './Panel.tsx'
 import { Portal } from './Portal.tsx'
-import { Bars, STAGE, steadiness } from './Servers.tsx'
+import { Bars, STAGE } from './Servers.tsx'
+import { steadiness } from '../shared/groups.ts'
 
 const api = (window as unknown as { tonnel: Bridge }).tonnel
 /** Сколько лучших серверов предлагаем. Весь список есть в окне. */
