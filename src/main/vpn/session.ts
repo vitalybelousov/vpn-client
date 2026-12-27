@@ -52,6 +52,8 @@ const RESERVES = 2
 const HISTORY = 90
 /** Столько новых серверов пробуем при подключении и при поиске замены, прежде чем сдаться. */
 const MAX_TRIED = 15
+/** Подпись сети, которой не бывает: заставляет проверить сеть ещё раз. */
+const UNKNOWN_NETWORK = '?'
 
 const sleep = (ms: number, signal: AbortSignal) =>
   new Promise<void>((resolve) => {
@@ -426,12 +428,19 @@ export class Session {
             if (this.#core !== core || !this.connected) return
             this.#note('Сетевое ядро перезапущено', 'warn')
             await this.#relaunch()
-          })
+          }).catch(() => {})
         })
         break
       } catch (e) {
         await core.stop()
-        if (attempt >= 3) throw e
+        if (attempt >= 3 || this.#abort.signal.aborted) {
+          // Ядра теперь нет, а туннель стоит. Об этом нужно сказать, а поднимет его #observe.
+          if (this.connected && this.#phase !== 'lost') {
+            this.#set('lost')
+            this.#note('Сетевое ядро не запустилось. Пробую ещё раз', 'bad')
+          }
+          throw e
+        }
         await sleep(150 * (attempt + 1), this.#abort.signal)
       }
     }
@@ -444,6 +453,17 @@ export class Session {
 
   async #relaunch() {
     if (this.#active) await this.#launch(this.#active, this.#reserves)
+  }
+
+  /** Для команд пользователя и системы: если ядро не запустилось, его поднимет #observe. */
+  #tryLaunch = (active: Candidate, reserves: Candidate[]) => this.#launch(active, reserves).then(() => true, () => false)
+
+  /** Прошлый запуск ядра не удался. Пока его нет, трафику некуда идти, поэтому пробуем до победы или отключения. */
+  async #revive() {
+    const active = this.#active
+    if (this.#core || !this.connected || !active) return
+    // Помешать мог и один из запасных, поэтому вторая попытка без них.
+    await this.#relaunch().catch(() => this.#launch(active, []))
   }
 
   /** Обновляет счётчик трафика. Если ядро не ответило, остаётся прежнее число. */
@@ -472,42 +492,49 @@ export class Session {
 
   // ───────────── наблюдение ─────────────
 
+  /** Слежение не должно оборваться из-за одной ошибки: без него некому вернуть интернет. */
   async #observe() {
     const life = this.#abort.signal
     while (!life.aborted) {
       const started = Date.now()
-      if (this.#tun && !tunIsUp(this.#tun.name) && !(this.#guarded.length && (await this.#tunnelReturned()))) return void this.#lostTunnel()
+      if (this.#tun && !tunIsUp(this.#tun.name) && !(await this.#tunnelReturned())) return void this.#lostTunnel()
       if (life.aborted) return
-      if (signature() !== this.#network) await this.#networkChanged()
-      if (life.aborted) return
-
-      if (started - this.#reservesAt > RESERVE_EVERY) {
-        this.#reservesAt = started
-        for (const c of this.#reserves) void this.#watches.get(c.id)?.check().then(() => this.#d.onChange())
-      }
-      void this.#count()
-      const watch = this.#active && this.#watches.get(this.#active.id)
-      if (watch) {
-        const r = await watch.check()
-        if (life.aborted) return
-        // Пока шла проверка, сервер могли сменить: старый ответ больше ничего не значит.
-        if (watch === this.#watches.get(this.#active!.id)) {
-          this.#pings = [...this.#pings, { t: started, ms: r.ms, shaky: r.retried }].slice(-HISTORY)
-          if (r.ms !== null) {
-            if (this.#phase === 'offline' || this.#phase === 'lost' || this.#phase === 'searching') {
-              this.#note(this.#phase === 'offline' ? 'Интернет вернулся' : `«${this.#active!.name}» снова отвечает`, 'good')
-              this.#set('on')
-              this.#reservesAt = 0
-            }
-            if (this.#phase === 'on' && this.#shaky()) await this.#exclusive(() => this.#replaceShaky())
-          } else {
-            // Не ответил ни по старому соединению, ни по новому. Решение примет activeDied после ещё одной попытки.
-            await this.#exclusive(() => this.#activeDied())
-          }
-          this.#d.onChange()
-        }
-      }
+      await this.#look(life, started).catch(() => {})
       await sleep(Math.max(0, (this.#phase === 'on' ? ACTIVE_EVERY : 3000) - (Date.now() - started)), life)
+    }
+  }
+
+  async #look(life: AbortSignal, started: number) {
+    if (signature() !== this.#network) await this.#networkChanged()
+    if (life.aborted) return
+    if (!this.#core) await this.#exclusive(() => this.#revive())
+    if (life.aborted) return
+
+    if (started - this.#reservesAt > RESERVE_EVERY) {
+      this.#reservesAt = started
+      for (const c of this.#reserves) void this.#watches.get(c.id)?.check().then(() => this.#d.onChange())
+    }
+    void this.#count()
+    const watch = this.#active && this.#watches.get(this.#active.id)
+    if (watch) {
+      const r = await watch.check()
+      if (life.aborted) return
+      // Пока шла проверка, сервер могли сменить: старый ответ больше ничего не значит.
+      if (watch === this.#watches.get(this.#active!.id)) {
+        this.#pings = [...this.#pings, { t: started, ms: r.ms, shaky: r.retried }].slice(-HISTORY)
+        if (r.ms !== null) {
+          if (this.#phase === 'offline' || this.#phase === 'lost' || this.#phase === 'searching') {
+            this.#note(this.#phase === 'offline' ? 'Интернет вернулся' : `«${this.#active!.name}» снова отвечает`, 'good')
+            this.#set('on')
+            this.#reservesAt = 0
+          }
+          if (this.#phase === 'on' && this.#shaky()) await this.#exclusive(() => this.#replaceShaky())
+        } else {
+          // Не ответил ни по старому соединению, ни по новому. Решение примет activeDied после ещё одной попытки.
+          await this.#exclusive(() => this.#activeDied())
+        }
+        this.#d.onChange()
+      }
     }
   }
 
@@ -530,11 +557,11 @@ export class Session {
   }
 
   async #activeDied() {
-    if (this.#abort.signal.aborted || !this.#active) return
+    if (this.#abort.signal.aborted || !this.#active || !this.#core) return
     const active = this.#active
     const [reserve, online, again] = await Promise.all([
       this.#aliveReserve(),
-      reachable(this.#core!.route(DIRECT_ID), this.#d.internet, this.#run.signal),
+      reachable(this.#core.route(DIRECT_ID), this.#d.internet, this.#run.signal),
       this.#watches.get(active.id)!.check(),
     ])
     if (this.#abort.signal.aborted || again.ms !== null) return
@@ -597,7 +624,8 @@ export class Session {
   async #networkChanged() {
     await sleep(800, this.#abort.signal)
     const iface = await defaultInterface()
-    this.#network = signature()
+    // Адрес уже есть, а пути в интернет ещё нет: он появится без новых примет, поэтому посмотрим ещё раз.
+    this.#network = iface ? signature() : UNKNOWN_NETWORK
     if (!iface) {
       if (this.#phase !== 'offline') {
         this.#set('offline')
@@ -618,11 +646,15 @@ export class Session {
     })
   }
 
-  /** Туннель упал, но есть кого защищать. Его поднимет часть с правами администратора, а до тех пор интернет закрыт для всех. */
+  /**
+   * Туннель упал. Его поднимет часть с правами администратора, и выключать VPN рано: туннель вернулся бы уже без приложения
+   * и увёл бы весь трафик в пустоту. Если есть кого защищать, до тех пор интернет закрыт для всех, иначе идёт без VPN.
+   */
   async #tunnelReturned(): Promise<boolean> {
-    this.#set('offline')
-    this.#note('Туннель перезапускается. Интернет ненадолго закрыт, чтобы защитить программы', 'warn')
-    for (let i = 0; i < 60; i++) {
+    const keep = this.#guarded.length > 0
+    this.#set(keep ? 'offline' : 'lost')
+    this.#note(keep ? 'Туннель перезапускается. Интернет ненадолго закрыт, чтобы защитить программы' : 'Туннель перезапускается. Несколько секунд сайты могут видеть ваш настоящий адрес', 'warn')
+    for (let i = 0; i < (keep ? 60 : 40); i++) {
       await sleep(250, this.#abort.signal)
       if (this.#abort.signal.aborted || (this.#tun && tunIsUp(this.#tun.name))) return true
     }
@@ -631,13 +663,12 @@ export class Session {
 
   async #lostTunnel() {
     const keep = this.#guarded.length > 0
-    if (!keep) this.#tun = null
     await this.#exclusive(async () => {
       if (this.#phase === 'off' || this.#abort.signal.aborted) return
       this.#abort.abort()
-      await this.#teardown(keep)
+      const clean = await this.#teardown(keep)
       await this.checkHold()
-      this.#finish('Туннель закрылся, VPN выключен. Подключитесь снова')
+      this.#finish(clean || this.#held ? 'Туннель закрылся, VPN выключен. Подключитесь снова' : 'Туннель закрылся с ошибкой. Если сайты не открываются, завершите «Тоннель» и запустите снова')
       this.#d.notify('Туннель закрылся, VPN выключен')
     })
   }
@@ -654,12 +685,12 @@ export class Session {
       const back = this.#active!
       const reserves = this.#reserves
       if (this.#ports.link) await this.#resolve([to])
-      await this.#launch(to, this.#spare(to, this.#d.candidates()))
+      if (!(await this.#tryLaunch(to, this.#spare(to, this.#d.candidates())))) return false
       const ok = (await this.#watches.get(to.id)!.check()).ms !== null
       if (this.#abort.signal.aborted) return false
       if (!ok) {
         this.#dead.set(to.id, Date.now())
-        await this.#launch(back, reserves.filter((c) => c.id !== to.id))
+        if (!(await this.#tryLaunch(back, reserves.filter((c) => c.id !== to.id)))) return false
         this.#set('on')
         this.#note(`«${to.name}» не отвечает, остаёмся на «${back.name}»`, 'warn')
         return false
@@ -681,7 +712,7 @@ export class Session {
       const all = this.#d.candidates()
       const active = all.find((c) => c.id === this.#active!.id) ?? this.#active
       if (this.#ports.link) await this.#resolve(all)
-      await this.#launch(active, this.#spare(active, all))
+      await this.#tryLaunch(active, this.#spare(active, all))
     })
   }
 
@@ -690,10 +721,11 @@ export class Session {
     if (!this.connected) return Promise.resolve()
     return this.#exclusive(async () => {
       if (!this.connected) return
-      this.#iface = (await defaultInterface()) ?? this.#iface
-      this.#network = signature()
+      const iface = await defaultInterface()
+      this.#iface = iface ?? this.#iface
+      this.#network = iface ? signature() : UNKNOWN_NETWORK
       this.#address = addressOf(this.#iface)
-      await this.#relaunch()
+      if (this.#active && !(await this.#tryLaunch(this.#active, this.#reserves))) return
       this.#note('Компьютер проснулся, подключение обновлено')
       await this.#checkBarrier()
     })
