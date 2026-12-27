@@ -8,6 +8,7 @@ import { chmodSync, cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:
 import http from 'node:http'
 import https from 'node:https'
 import net from 'node:net'
+import os from 'node:os'
 import path from 'node:path'
 
 const root = path.resolve(import.meta.dirname, '..', '..')
@@ -30,6 +31,8 @@ export function resetMac() {
   writeFileSync(`${FAKE}/prompts`, '')
   for (const f of ['keychain', 'opened', 'mark']) writeFileSync(`${FAKE}/${f}`, '')
   writeFileSync('/etc/netns/client/resolv.conf', 'nameserver 192.168.77.1\noptions timeout:2 attempts:1\n')
+  // sudo ищет адрес своего компьютера. Без этой строки он спрашивает DNS, а при упавшем туннеле ждёт его секунд восемь, и проверка чинит туннель слишком поздно.
+  writeFileSync('/etc/netns/client/hosts', `127.0.0.1 localhost ${os.hostname()}\n::1 localhost\n`)
   sh(`chmod -R a+rwX ${FAKE}; chmod a+rw /etc/netns/client/resolv.conf`)
 }
 
