@@ -247,6 +247,39 @@ try {
     for (let i = 0; i < 3; i++) { const done = a.c.measureSpeed(); await world('/shake?i=0&on=1'); await done; await world('/shake?i=0&on=0'); assert.equal(a.c.state().speed!.stage, 'done') }
     await sleep(65_000); assert.equal(a.con().advice, null); assert.ok(a.con().pings.every((p) => (p.ms ?? 0) < 150), 'ответы во время замера попали в историю'); assert.equal(a.con().server!.name, NL); assert.deepEqual(failed(a), []); await a.c.shutdown()
   })
+  // После «Найти лучший» запасные другие, а ядро, через которое идёт трафик, то же самое.
+  const cores = async () => (await execOut("pgrep -u tester -f 'tonnel-[c]ore run'")).trim().split('\n').map(Number)
+  const research = async (mode: VpnMode) => {
+    const a = await app(); assert.deepEqual(await a.c.importText([...info.links, ...info.extra].join('\n')), { ok: true }); await a.c.setPrefs({ mode }); await a.c.connect(a.id(NL)); assert.equal(a.con().phase, 'on', JSON.stringify(a.con().error))
+    const old = a.con().reserves.map((r) => r.id), [main] = await cores(); assert.equal(old.length, 4); const out = a.c.state().servers.find((x) => x.id !== a.id(NL) && !old.includes(x.id))!
+    const gone = a.id(DE); assert.ok(old.includes(gone)); await world('/kill?i=1'); await a.c.search(); await a.until(() => a.con().reserves.some((r) => r.id === out.id))
+    return { a, main: main!, out, gone }
+  }
+  for (const mode of ['proxy', 'tun'] as const) {
+    const see = () => (mode === 'tun' ? direct('site.test') : browser('https://site.test/'))
+    await test(`${mode}: после подбора запасные новые, связь не прерывалась`, async () => {
+      const { a, main, out, gone } = await research(mode); const spare = () => a.con().reserves.map((r) => r.id)
+      assert.equal(spare().length, 4); assert.ok(!spare().includes(gone)); assert.equal(a.con().server!.name, NL); const now = await cores(); assert.ok(now.includes(main), 'ядро подключения перезапущено'); assert.equal(now.length, 2); assert.equal(await see(), S[0])
+      await a.until(() => a.con().reserves.every((r) => r.ms !== null)); const rated = () => a.c.state().servers.filter((x) => spare().includes(x.id) || x.name === NL); assert.ok(rated().every((x) => x.quality!.tier !== 'scan'))
+      // Повторный подбор с тем же итогом ничего не перезапускает, а упавшее второе ядро поднимается само.
+      const side = now.find((p) => p !== main)!; await a.c.search(); await sleep(1000); if (spare().includes(out.id)) assert.deepEqual((await cores()).sort(), now.sort())
+      process.kill(side, 'SIGKILL'); await a.until(() => a.con().reserves.every((r) => r.ms !== null)); await sleep(1500); const after = await cores(); assert.ok(after.includes(main)); assert.equal(after.length, 2); assert.ok(!after.includes(side)); assert.equal(await see(), S[0])
+      await a.c.connect(out.id); assert.equal(a.con().server!.id, out.id); assert.ok(info.servers.slice(4).includes(await see())); assert.equal((await cores()).length, 1, 'второе ядро больше не нужно'); await a.c.shutdown()
+    })
+    await test(`${mode}: сервер умер после подбора, переключились на нового запасного`, async () => {
+      const { a } = await research(mode); for (const i of [2, 3]) await world(`/kill?i=${i}`); await world('/kill?i=0')
+      await a.until(() => a.con().phase === 'on' && a.con().server!.name !== NL, 40_000); assert.ok(info.servers.slice(4).includes(await see())); await a.c.shutdown()
+    })
+    await test(`${mode}: приложение убито после подбора, оба ядра закрыты`, async () => {
+      const child = spawn(process.execPath, [import.meta.filename, 'ДЕРЖАТЬ', mode, 'подбор'], { stdio: ['ignore', 'pipe', 'inherit'] }); await new Promise<void>((r) => child.stdout!.on('data', (b) => String(b).includes('ПОДКЛЮЧЕНО') && r()))
+      assert.equal((await cores()).length, 2); child.kill('SIGKILL'); const t = Date.now()
+      for (;;) { try { await clean('после аварии'); break } catch (e) { if (Date.now() - t > 12_000) throw e; await sleep(200) } }
+    })
+  }
+  await test('оценка у запасных появляется и без подробной проверки', async () => {
+    const a = await app(); await a.c.importText(info.links.join('\n')); await a.c.connect(a.id(NL)); assert.ok(a.c.state().servers.every((x) => x.quality === null)); const t = Date.now()
+    await a.until(() => a.c.state().servers.every((x) => x.quality?.p95 != null), 60_000); console.log('   оценка через', ((Date.now() - t) / 1000).toFixed(0), 'с'); await a.c.disconnect(); assert.ok(a.c.state().servers.every((x) => x.quality === null)); await a.c.shutdown()
+  })
   await test('пароль не ввели: ничего не изменилось', async () => {
     writeFileSync('/var/tmp/fakemac/osascript', 'cancel'); const a = await app(); await a.c.importText(info.links.join('\n')); await a.c.setPrefs({ mode: 'tun' }); await a.c.connect(a.id(NL))
     assert.equal(a.con().phase, 'off'); assert.match(a.con().error!.text, /Пароль не введён/); assert.deepEqual(dnsNow(), ['192.168.77.1']); await a.c.shutdown()
@@ -401,6 +434,7 @@ try {
     await b.c.routeApp(C, null); await b.c.reconnect(); assert.equal(b.con().phase, 'on'); assert.equal(b.con().guard, null); assert.equal(await barrierUp(), false); stop(); await b.c.shutdown()
   })
   if (only === 'ДЕРЖАТЬ' && process.argv[3] === 'guard') { const a = await app(process.argv[4]); await a.c.importText(info.links.join('\n')); await a.c.setPrefs({ mode: 'tun' }); await a.c.routeApp(process.argv[5]!, 'guard'); await a.c.connect(a.id(NL)); assert.equal(a.con().guard?.state, 'on'); console.log('ПОДКЛЮЧЕНО'); await sleep(1e8) }
+  if (only === 'ДЕРЖАТЬ' && process.argv[4] === 'подбор') { await research(process.argv[3] as VpnMode); console.log('ПОДКЛЮЧЕНО'); await sleep(1e8) }
   if (only === 'ДЕРЖАТЬ') { await connect(process.argv[3] as VpnMode); console.log('ПОДКЛЮЧЕНО'); await sleep(1e8) }
   if (how === '--one') assert.equal(passed, 1); else if (how !== '--list') console.log(`\nПройдено: ${passed}`)
 } catch { process.exitCode = 1 }

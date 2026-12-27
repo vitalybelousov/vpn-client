@@ -5,7 +5,7 @@ import { DEFAULT_SETTINGS, type Settings } from '../shared/types.ts'
 import { planWarnings, type PlanView } from '../shared/plan.ts'
 import { guarded, type AppChoice, type InstalledApp, type Route, type Split } from '../shared/split.ts'
 import type { AppState, Reply, SearchView, ServerView, SpeedView, UpdateView } from '../shared/vpn.ts'
-import { buildCoreConfig, CoreProcess, CoreStartError, findRejectedRoutes } from './core/coreProcess.ts'
+import { CoreProcess, CoreStartError, findRejectedRoutes } from './core/coreProcess.ts'
 import { Runner, type NodeState } from './engine/runner.ts'
 import type { DeviceRegistry } from './import/device.ts'
 import { downloadSubscription, limitError, trustedRoots } from './import/download.ts'
@@ -22,7 +22,7 @@ import { HttpRoute } from './probe/httpRoute.ts'
 import { measureSpeed, SpeedError, type SpeedLimits } from './probe/speed.ts'
 import { parseEndpoint, type Endpoint } from './probe/tunnel.ts'
 import type { HistoryRecord, Prefs, Quality, Secrets, Store } from './store.ts'
-import { bindOutbound } from './vpn/config.ts'
+import { bindOutbound, buildProbeConfig } from './vpn/config.ts'
 import { Session, type Candidate } from './vpn/session.ts'
 import { AddressError, parseAddress } from './vpn/split.ts'
 
@@ -561,7 +561,7 @@ export class Controller {
     const settings: Settings = { ...DEFAULT_SETTINGS, thresholdMs: 800, concurrency: 16, maxRps: 40, connectTimeoutMs: 3000, httpsUrl: this.#endpoint.url.href, ...this.#o.test?.timing }
     const hosts = this.#session.hosts
     const iface = this.#session.bindTo
-    const core = new CoreProcess(this.#o.coreBinary, (entries) => ({ ...buildCoreConfig(entries), ...(iface ? { dns: { hosts, servers: ['localhost'] } } : {}) }), this.#session.mainPorts)
+    const core = new CoreProcess(this.#o.coreBinary, buildProbeConfig(iface, hosts), this.#session.mainPorts)
     try {
       for (const e of list) Object.assign(e.state, { status: 'idle', statusDetail: undefined, screening: null, series: null })
       await core.start(list.map((e) => ({ id: e.id, outbound: bindOutbound(e.outbound, iface) })))
@@ -590,7 +590,9 @@ export class Controller {
       this.#search = { kind, core, done }
       this.#preparing = null
       await done
-      this.#collect(list, runner.view().phase === 'finished', kind)
+      const finished = runner.view().phase === 'finished'
+      this.#collect(list, finished, kind)
+      if (finished && kind === 'quick') void this.#session.refreshReserves()
       return { ok: true }
     } catch {
       this.#searchNote = { text: 'Подбор не удался. Повторите', bad: true }
@@ -768,7 +770,9 @@ export class Controller {
       const old = this.#quality(e)
       // Порядок строк во время проверки не меняем: щелчок по строке подключает, и она не должна убегать из-под курсора.
       const live = active ? this.#measured(e, now) : null
-      const quality = live ?? old
+      // Включённый и запасные проверяются постоянно, и о них известно свежее, чем при подборе. На место в списке это не влияет.
+      const watched = active ? null : this.#session.rating(e.id)
+      const quality = live ?? (watched && { ...watched, score: null }) ?? old
       const st = e.state.status
       const testing = active && ['queued', 'connecting', 'screening', 'detail', 'detail-queued'].includes(st)
       const progress = st === 'connecting' ? 0 : st === 'screening' ? (e.state.screening?.probes.length ?? 0) / 3 : st === 'detail' && e.state.series ? e.state.series.probes.length / e.state.series.planned : null

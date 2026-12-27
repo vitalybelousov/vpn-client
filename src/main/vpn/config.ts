@@ -1,6 +1,6 @@
 import net from 'node:net'
 import type { Route } from '../../shared/split.ts'
-import type { CoreEntry, Outbound } from '../core/coreProcess.ts'
+import { buildCoreConfig, type CoreEntry, type Outbound } from '../core/coreProcess.ts'
 import { groupSites, PRIVATE_NETWORKS, type CompiledSite } from './split.ts'
 
 type Obj = Record<string, unknown>
@@ -72,6 +72,13 @@ export function bindOutbound(o: Outbound, iface: string | null): Outbound {
   stream.sockopt = { ...sockopt, interface: iface, penetrate: true, ...(hostNames(o).length ? { domainStrategy: 'UseIP' } : {}) }
   return { ...o, streamSettings: stream }
 }
+
+/**
+ * Ядро только для проверок, рядом с работающим подключением. Имена серверов в туннеле уже не спросить,
+ * поэтому там они берутся из узнанных заранее.
+ */
+export const buildProbeConfig = (iface: string | null, hosts: Record<string, string[]>) => (entries: CoreEntry[]): Obj =>
+  ({ ...buildCoreConfig(entries), ...(iface ? { dns: { hosts, servers: ['localhost'] } } : {}) })
 
 export const directOutbound = (iface: string | null): Outbound => ({
   protocol: 'freedom',

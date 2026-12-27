@@ -216,7 +216,7 @@ function Row({ s, active, reserve, disabled, connected, onPick }: { s: ServerVie
   const steady = q?.ok ? steadiness(q) : null
   // Запасные проверяются постоянно, поэтому о замолчавшем известно раньше новой проверки.
   const silent = reserve?.checked === true && reserve.ms === null && !s.testing
-  const ms = silent ? null : q?.ok ? q.median : q ? null : (reserve?.ms ?? null)
+  const ms = silent ? null : q?.ok ? q.median : (reserve?.ms ?? null)
   return (
     <li>
       <button className={`row ${active ? 'active' : ''} ${q && !q.ok ? 'dead' : ''} ${s.stale ? 'stale' : ''}`} disabled={disabled || active} aria-current={active || undefined} onClick={() => onPick(s.id)} title={[reserve?.ms != null ? `Сейчас ${nf.format(reserve.ms)} мс` : null, q ? hint(q, s.failed) : 'Ещё не проверен'].filter(Boolean).join('. ')}>
@@ -227,8 +227,8 @@ function Row({ s, active, reserve, disabled, connected, onPick }: { s: ServerVie
           {s.testing && s.testing.progress !== null ? <progress max={1} value={s.testing.progress} aria-label="Проверка" />
             : s.testing && (!q || s.stale) ? 'в очереди'
             : silent ? 'молчит'
-            : !q && ms !== null ? 'отвечает'
             : steady ? <><Bars level={steady.level} />{steady.text}</>
+            : active || reserve ? 'проверяется'
             : q && !q.ok ? (q.median === null ? 'не отвечает' : 'нестабилен')
             : q ? 'отвечает' : 'не проверен'}
         </span>

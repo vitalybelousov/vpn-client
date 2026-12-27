@@ -1,12 +1,11 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { jitterWord, pingStats } from '../shared/live.ts'
 import { nameList } from '../shared/split.ts'
 import type { AppState, Bridge, Reply } from '../shared/vpn.ts'
 import { Confirm } from './Confirm.tsx'
 import { Offer, TITLE } from './Panel.tsx'
 import { Portal } from './Portal.tsx'
 import { Bars, STAGE } from './Servers.tsx'
-import { steadiness } from '../shared/groups.ts'
+import { steadiness, steadyWord } from '../shared/groups.ts'
 
 const api = (window as unknown as { tonnel: Bridge }).tonnel
 /** Сколько лучших серверов предлагаем. Весь список есть в окне. */
@@ -75,7 +74,6 @@ export function Popup() {
   const activeId = off ? null : (c.server?.id ?? null)
   const best = state.servers.filter((x) => x.place !== null).slice(0, BEST)
   const last = c.pings.findLast((p) => !p.switched)
-  const jitter = pingStats(c.pings)?.jitter ?? null
   // Предложение переключиться свежее итога подбора, двух советов сразу не даём.
   const note = !s && !c.advice && state.searchNote && (state.searchNote.bad || (state.searchNote.bestId && state.searchNote.bestId !== activeId)) ? state.searchNote : null
   const trouble = error ?? (off ? c.error?.text : null)
@@ -92,7 +90,7 @@ export function Popup() {
           <div className="status" role="status">
             <h1>{scanning ? 'Выбираю сервер' : held ? 'VPN прервался' : TITLE[c.phase]}</h1>
             <p title={c.server?.name}>{line}</p>
-            {c.phase === 'on' && last && <p className="ping">{last.ms !== null ? <><b>{Math.round(last.ms)} мс</b> {jitter !== null && jitterWord(jitter)}</> : 'нет ответа'}</p>}
+            {c.phase === 'on' && last && <p className="ping">{last.ms !== null ? <><b>{Math.round(last.ms)} мс</b> {steadyWord(state)}</> : 'нет ответа'}</p>}
           </div>
         </div>
         {(c.phase === 'searching' || c.phase === 'lost') && <p className="trouble" role="alert">Сайты могут не открываться, пока сервер не ответит. Чтобы выйти в интернет без VPN, нажмите «Отключить».</p>}

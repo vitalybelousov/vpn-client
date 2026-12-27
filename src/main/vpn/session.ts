@@ -5,7 +5,7 @@ import os from 'node:os'
 import { JUMP_MS, median } from '../../shared/metrics.ts'
 import { guarded, type Split } from '../../shared/split.ts'
 import type { HistoryEnd } from '../../shared/history.ts'
-import type { ConnectionView, LogEntry, Ping, Traffic, VpnMode, VpnPhase } from '../../shared/vpn.ts'
+import type { ConnectionView, LogEntry, Ping, QualityView, Traffic, VpnMode, VpnPhase } from '../../shared/vpn.ts'
 import { CoreProcess, reservePorts, type Outbound, type RouteAccess } from '../core/coreProcess.ts'
 import { processesOf, usesWebKit, WEBKIT } from '../mac/apps.ts'
 import type { Guard } from '../mac/guard.ts'
@@ -17,7 +17,8 @@ import { MacError, run } from '../mac/shell.ts'
 import { releaseScript, runAsAdmin, startTun, tunIsUp, type TunHandle } from '../mac/tun.ts'
 import type { Endpoint } from '../probe/tunnel.ts'
 import { ADVICE_MS, advise, health, troubleOf, type Advice } from './advice.ts'
-import { bindOutbound, buildTunnelConfig, DIRECT_ID, directOutbound, hostNames, STATS_ID, statsOutbound, UPSTREAM_DNS, type LocalPorts, type ProcessRules, type TunnelPlan } from './config.ts'
+import { bindOutbound, buildProbeConfig, buildTunnelConfig, DIRECT_ID, directOutbound, hostNames, STATS_ID, statsOutbound, UPSTREAM_DNS, type LocalPorts, type ProcessRules, type TunnelPlan } from './config.ts'
+import { rate, RATE_MIN } from './rating.ts'
 import { readTraffic } from './traffic.ts'
 import { compileSites } from './split.ts'
 import { fetchThrough, reachable, Watch } from './watch.ts'
@@ -99,6 +100,8 @@ export class Session {
   #error: ConnectionView['error'] = null
   #since: number | null = null
   #core: CoreProcess | null = null
+  /** Второе ядро: проверяет запасных, выбранных уже после подключения. Через него не идёт ничего, кроме проверок. */
+  #side: { core: CoreProcess; stop: AbortController } | null = null
   #abort = new AbortController()
   /** Живёт столько же, сколько текущий запуск ядра. */
   #run = new AbortController()
@@ -109,6 +112,8 @@ export class Session {
   #active: Candidate | null = null
   #reserves: Candidate[] = []
   #watches = new Map<string, Watch>()
+  /** Последние оценки включённого и запасных. Переживают перезапуск ядра, пока не наберутся новые. */
+  #rated = new Map<string, QualityView>()
   #pings: Ping[] = []
   /** С этого времени ответы говорят о нынешнем сервере: до него был другой сервер, другая сеть или обрыв. */
   #judgeFrom = 0
@@ -200,6 +205,16 @@ export class Session {
       appsOutdated: this.#tun !== null && this.connected && this.#appRules() !== this.#tunApps,
       guard: this.#guardView(),
     }
+  }
+
+  /** Оценка по регулярным проверкам. null, если сервер не под наблюдением или судить о нём рано. */
+  rating(id: string): QualityView | null {
+    const active = this.#active?.id === id
+    if (!this.connected || !(active || this.#reserves.some((c) => c.id === id))) return null
+    // Пока связь прервана, пропавшие ответы говорят не о сервере.
+    const now = this.#phase === 'on' ? rate(this.#seen(active ? this.#pings : (this.#watches.get(id)?.history ?? []))) : null
+    if (now) this.#rated.set(id, now)
+    return now ?? this.#rated.get(id) ?? null
   }
 
   #adviceView(): ConnectionView['advice'] {
@@ -304,6 +319,7 @@ export class Session {
     this.#traffic = null
     this.#earlier = { down: 0, up: 0 }
     this.#dead.clear()
+    this.#rated.clear()
     this.#active = this.#d.candidates().find((c) => c.id === preferId) ?? null
     this.#set('starting')
     return this.#exclusive(async () => {
@@ -374,7 +390,7 @@ export class Session {
 
     if (mode === 'proxy') {
       this.#d.guard.arm(await proxyRestoreScript(before))
-      this.#d.guard.notePid(this.#core!.pid)
+      this.#d.guard.notePids(this.#core!.pid)
       this.#check()
       await run('/bin/sh', ['-c', proxyApplyScript(services, port!)], 30_000)
       const now = await readProxy(services[0]!)
@@ -384,7 +400,7 @@ export class Session {
 
     const dnsPlan = await dnsScripts(services)
     this.#d.guard.arm(dnsPlan.restore)
-    this.#d.guard.notePid(this.#core!.pid)
+    this.#d.guard.notePids(this.#core!.pid)
     this.#check()
     const names = guarded(this.#d.settings().split).map((a) => a.name)
     this.#tunApps = this.#appRules()
@@ -459,7 +475,7 @@ export class Session {
     this.#earlier = this.#traffic ?? this.#earlier
     const old = this.#core
     this.#core = null
-    await old?.stop()
+    await Promise.all([old?.stop(), this.#stopSide()])
     const iface = this.#ports.link ? this.#iface : null
     const { split, russianDirect } = this.#d.settings()
     const plan: TunnelPlan = {
@@ -474,7 +490,7 @@ export class Session {
       try {
         await core.start(routes)
         this.#core = core
-        this.#d.guard.notePid(core.pid)
+        this.#d.guard.notePids(core.pid)
         core.once('exit', () => {
           // Ядро упало само. Поднимаем его с теми же портами: система этого почти не заметит.
           if (this.#core === core && this.connected) void this.#exclusive(async () => {
@@ -505,6 +521,79 @@ export class Session {
     this.#blamed = false
     this.#watches = new Map([active, ...reserves].map((c) => [c.id, new Watch(this.#core!.route(c.id), this.#d.endpoint, this.#run.signal)]))
     this.#d.onChange()
+  }
+
+  async #stopSide() {
+    const side = this.#side
+    this.#side = null
+    side?.stop.abort()
+    await side?.core.stop()
+  }
+
+  /** Подбор закончился: в запас берём лучших по нему. Связь не прерывается, включённый сервер остаётся прежним. */
+  refreshReserves(): Promise<void> {
+    return this.#exclusive(async () => {
+      if (this.#phase === 'on' && this.#active) await this.#watchReserves(this.#spare(this.#active, this.#d.candidates()))
+    })
+  }
+
+  /** Меняет запасных, не трогая ядро, через которое идёт трафик. Кого оно не знает, тех проверяет второе. */
+  async #watchReserves(next: Candidate[]) {
+    const main = this.#core
+    if (!main) return
+    if (this.#ports.link) await this.#resolve(next)
+    const iface = this.#ports.link ? this.#iface : null
+    const route = (c: Candidate) => ({ id: c.id, outbound: bindOutbound(c.outbound, iface) })
+    const home = (c: Candidate) => [main, this.#side?.core].find((k) => k?.serves(route(c)))
+    const before = this.#side
+    const kept = new Map(next.flatMap((c) => (home(c) && this.#watches.has(c.id) ? [[c.id, home(c)!] as const] : [])))
+    const own = next.filter((c) => !main.serves(route(c)))
+    if (own.some((c) => !home(c))) {
+      const core = new CoreProcess(this.#d.coreBinary, buildProbeConfig(iface, this.#hosts), this.mainPorts)
+      try {
+        await core.start(own.map(route))
+      } catch {
+        await core.stop()
+        // Обойдёмся прежними. Без ответа останутся только те, чьё ядро упало, их убираем.
+        this.#reserves = this.#reserves.filter(home)
+        return this.#d.onChange()
+      }
+      if (this.#abort.signal.aborted) return core.stop()
+      const side = (this.#side = { core, stop: new AbortController() })
+      core.once('exit', () => {
+        if (this.#side === side && this.connected) void this.#exclusive(async () => {
+          if (this.#side === side && this.connected) await this.#watchReserves(this.#reserves)
+        }).catch(() => {})
+      })
+    } else if (!own.length) this.#side = null
+    // Ядро могло упасть только что. Его поднимут, а до тех пор обойдёмся без его запасных.
+    next = next.filter(home)
+    const watches = new Map([[this.#active!.id, this.#watches.get(this.#active!.id)!]])
+    for (const c of next) {
+      const at = home(c)
+      if (!at) continue
+      const old = this.#watches.get(c.id)
+      if (old && kept.get(c.id) === at) {
+        watches.set(c.id, old)
+        continue
+      }
+      const signal = at === main ? this.#run.signal : AbortSignal.any([this.#run.signal, this.#side!.stop.signal])
+      const w = new Watch(at.route(c.id), this.#d.endpoint, signal)
+      // Сервер тот же, поэтому прежние ответы о нём ещё в силе.
+      if (old) Object.assign(w, { last: old.last, history: old.history })
+      watches.set(c.id, w)
+    }
+    this.#watches = watches
+    // Кто ушёл из-под наблюдения и вернётся, того оценим заново.
+    for (const id of this.#rated.keys()) if (!watches.has(id)) this.#rated.delete(id)
+    this.#reserves = next
+    this.#reservesAt = 0
+    this.#d.guard.notePids(main.pid, this.#side?.core.pid)
+    this.#d.onChange()
+    if (before && before !== this.#side) {
+      before.stop.abort()
+      await before.core.stop()
+    }
   }
 
   async #relaunch() {
@@ -567,6 +656,7 @@ export class Session {
     if (life.aborted) return
 
     if (!this.#busy && started - this.#reservesAt > RESERVE_EVERY) this.#checkReserves(started)
+    else if (!this.#busy && this.#phase === 'on') this.#checkReserves(this.#reservesAt, this.#reserves.filter(this.#unknown))
     void this.#count()
     const watch = this.#active && this.#watches.get(this.#active.id)
     if (watch) {
@@ -606,9 +696,12 @@ export class Session {
     }
   }
 
-  #checkReserves(at: number) {
+  /** Подробно не проверяли ни при подборе, ни здесь. Таких смотрим чаще, чтобы оценка появилась скорее. */
+  #unknown = (c: Candidate) => this.#d.tested(c.id) === null && !this.#rated.has(c.id) && this.#seen(this.#watches.get(c.id)?.history ?? []).length < RATE_MIN
+
+  #checkReserves(at: number, list = this.#reserves) {
     this.#reservesAt = at
-    for (const c of this.#reserves) void this.#watches.get(c.id)?.check().then(() => this.#d.onChange())
+    for (const c of list) void this.#watches.get(c.id)?.check().then(() => this.#d.onChange())
   }
 
   /** Ответы, по которым можно судить о нынешнем сервере и нынешней сети. */
@@ -892,12 +985,13 @@ export class Session {
     clean = (await this.#d.guard.disarm(restored)) && clean
     const core = this.#core
     this.#core = null
-    await core?.stop()
+    await Promise.all([core?.stop(), this.#stopSide()])
     return clean
   }
 
   killSync() {
     this.#core?.killSync()
+    this.#side?.core.killSync()
   }
 }
 
