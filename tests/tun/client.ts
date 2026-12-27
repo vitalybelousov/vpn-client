@@ -44,7 +44,8 @@ const game = (n = 1, host = 'game.test') => new Promise<string[]>((resolve) => {
   dns.lookup(host, 4).then(async (a) => { for (let i = 0; i < n; i++) { s.send(`пакет ${i}`, 27015, a.address); await sleep(30) } }, done)
 })
 
-const S = info.servers as string[]
+/** Четыре сервера обычной подписки. Ещё два есть в info.extra. */
+const S = (info.servers as string[]).slice(0, 4)
 const NL = '🇳🇱 Нидерланды', DE = '🇩🇪 Германия', FI = '🇫🇮 Финляндия', SE = '🇸🇪 Швеция'
 const cipher = { available: () => true, encrypt: (t: string) => Buffer.from(t).map((b) => b ^ 90) as Buffer, decrypt: (d: Buffer) => Buffer.from(d.map((b) => b ^ 90)).toString() }
 
@@ -206,7 +207,7 @@ try {
     const to = a.con().advice!; assert.equal(to.why, 'rough'); assert.equal(a.con().server!.name, NL); assert.ok(a.con().reserves.some((r) => r.id === to.id)); assert.equal(a.notes.filter((n) => n.includes('можно переключиться')).length, 1, JSON.stringify(a.notes)); assert.deepEqual(failed(a), [NL])
     await sleep(6000); assert.equal(a.con().server!.name, NL, 'переключились без спроса'); assert.equal(a.notes.filter((n) => n.includes('можно переключиться')).length, 1)
     // Согласие: связь переходит на предложенный сервер, предложение исчезает.
-    await a.c.connect(to.id); assert.equal(a.con().server!.id, to.id); assert.equal(a.con().advice, null); assert.ok(S.slice(1).includes(await browser('https://site.test/'))); await a.c.shutdown()
+    await a.c.connect(to.id); assert.equal(a.con().server!.id, to.id); assert.equal(a.con().advice, null); assert.ok(info.servers.slice(1).includes(await browser('https://site.test/'))); await a.c.shutdown()
   })
   await test('сервер скачет, а человек отказался: больше не напоминаем', async () => {
     const a = await five(); await world('/shake?i=0&on=1'); await a.until(() => a.con().advice !== null, 100_000); a.c.dismissAdvice(); assert.equal(a.con().advice, null)
