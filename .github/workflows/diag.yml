@@ -8,11 +8,11 @@ permissions:
 jobs:
   diag:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 8
     strategy:
       fail-fast: false
       matrix:
-        set: ['.', 'ядро убито|пароль|не дала|обычный|подмен|другой VPN|выбранный сервер', 'tun:|отмена|выбранный сервер']
+        set: ['tun: умерли|tun: пропал|tun: ручная|tun: приложение|выбранный сервер', 'tun:|выбранный сервер']
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
@@ -35,5 +35,5 @@ jobs:
           M
           sudo bash /tmp/mon.sh > /tmp/mon.log 2>&1 &
           sudo env "PATH=$PATH" scripts/lab.sh suite "${{ matrix.set }}" 2>&1 | while IFS= read -r l; do echo "$(date +%T) $l" | cut -c1-250; done | grep -E '✓|✗|text|за '
-          sudo df -h /run; sudo ls -la /run | grep tonnel; free -m
-          echo "MON"; sudo tail -n 1500 /tmp/mon.log
+          sudo df -h /run; sudo ls -la /run | grep tonnel || true; free -m
+          echo "MON"; sudo tail -n 1800 /tmp/mon.log
