@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type {
   Comparison, ConnectTiming, Method, NodeStatus, PauseReason, Probe, RunMode, RunPhase, RunView, Screening, Series, Settings,
 } from '../../shared/types.ts'
-import { computeMetrics, exclusionReason, screeningVerdict } from '../../shared/metrics.ts'
+import { computeMetrics, exclusionReason, isSteady, screeningVerdict } from '../../shared/metrics.ts'
 import type { CoreError } from '../core/coreErrors.ts'
 import type { ProbeRoute } from '../probe/route.ts'
 import { RouteError } from '../probe/tunnel.ts'
@@ -633,6 +633,7 @@ export class Runner {
 
   /**
    * Короткий тест от быстрых к медленным, затем минутный финал пяти лучших.
+   * Кто за эту минуту скакал или сорвался, уступает место следующим ровным, и они проверяются так же. Второй раз замен не ищем.
    * Сервер пропускаем, только если он уже не может войти в пятёрку: его оценка
    * не бывает ниже его же лучшего отклика.
    */
@@ -641,6 +642,11 @@ export class Runner {
     const middle = (n: NodeState) => computeMetrics(n.screening!.probes, SCREENING_PROBES, 0).median!
     const candidates = [...passed].sort((a, b) => middle(a) - middle(b))
     let finalists = candidates
+    let bench: NodeState[] = []
+    const steady = (n: NodeState) => {
+      const m = n.series && computeMetrics(n.series.probes, n.series.planned, 0)
+      return m !== null && exclusionReason(n.series, m, null) === null && isSteady(m)
+    }
 
     if (candidates.length > FINALISTS) {
       this.#setPhase('detail')
@@ -674,19 +680,25 @@ export class Runner {
         .sort((a, b) => a.m.score! - b.m.score!)
         .map((x) => x.n)
       finalists = ranked.slice(0, FINALISTS)
+      bench = ranked.slice(FINALISTS).filter(steady)
     }
     if (!finalists.length) return
 
-    for (const n of finalists) {
-      this.#finalIds.add(n.id)
-      if (n.series?.short) this.#shortSeries.set(n.id, n.series)
-    }
     this.#setPhase('final')
-    for (const n of finalists) this.#set(n, 'detail-queued')
     const interval = this.config.settings.intervalMs
     const plan: SeriesPlan = { planned: this.#finalProbes, intervalMs: interval }
     this.#gaps = []
-    await this.#together(finalists, (n, barrier) => this.#detail(n, plan, { barrier }))
+    const final = async (list: NodeState[]) => {
+      for (const n of list) {
+        this.#finalIds.add(n.id)
+        if (n.series?.short) this.#shortSeries.set(n.id, n.series)
+        this.#set(n, 'detail-queued')
+      }
+      await this.#together(list, (n, barrier) => this.#detail(n, plan, { barrier }))
+    }
+    await final(finalists)
+    const instead = bench.slice(0, finalists.filter((n) => !steady(n)).length)
+    if (instead.length) await final(instead)
   }
 
   // ───────────── общие сбои ─────────────

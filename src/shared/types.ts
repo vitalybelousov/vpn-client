@@ -94,6 +94,8 @@ export interface Metrics {
   otherErrors: number
   failurePct: number | null
   spikes: number
+  /** Большие скачки, несколько плохих ответов подряд считаются за один. */
+  jumps: number
   aboveThreshold: number
   score: number | null
 }

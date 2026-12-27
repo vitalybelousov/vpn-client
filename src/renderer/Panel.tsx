@@ -30,6 +30,8 @@ interface Props {
   state: AppState
   onConnect(force?: boolean): void
   onDisconnect(): void
+  onSwitch(id: string): void
+  onDismissAdvice(): void
   onMode(m: VpnMode): void
   onLog(): void
   onSplit(): void
@@ -38,7 +40,7 @@ interface Props {
   onSpeed(on: boolean): void
 }
 
-export function Panel({ state, onConnect, onDisconnect, onMode, onLog, onSplit, onRelease, onSpeed }: Props) {
+export function Panel({ state, onConnect, onDisconnect, onSwitch, onDismissAdvice, onMode, onLog, onSplit, onRelease, onSpeed }: Props) {
   const c = state.connection
   const off = c.phase === 'off'
   const scanning = off && state.search?.kind === 'scan'
@@ -78,6 +80,8 @@ export function Panel({ state, onConnect, onDisconnect, onMode, onLog, onSplit, 
         )
         : <button className="main" disabled={c.phase === 'stopping'} onClick={() => (warn ? setAsked(true) : onDisconnect())}>{c.phase === 'starting' || scanning ? 'Отменить' : c.phase === 'stopping' ? 'Отключаюсь…' : 'Отключить'}</button>}
 
+      {c.advice && !asked && <Offer advice={c.advice} onSwitch={onSwitch} onDismiss={onDismissAdvice} />}
+
       {off ? (
         <>
           {c.error && (
@@ -115,7 +119,7 @@ export function Panel({ state, onConnect, onDisconnect, onMode, onLog, onSplit, 
             <div title="Прошло через VPN с момента подключения. Проверки серверов и замер скорости сюда не входят"><dt>Трафик</dt><dd>{c.traffic ? <><span role="img" aria-label="Скачано">↓</span> {volume(c.traffic.down)} <span className="sent" role="img" aria-label="Отправлено">↑</span> {volume(c.traffic.up)}</> : '—'}</dd></div>
             <Speed speed={state.speed} disabled={c.phase !== 'on' || state.search !== null} onSpeed={onSpeed} />
             <div><dt>Вас видят из</dt><dd>{c.exit && c.phase === 'on' ? <>{c.exit.country ? country.of(c.exit.country) : 'другой страны'} <span className="dim">{c.exit.ip}</span></> : c.phase === 'on' ? 'уточняю…' : '—'}</dd></div>
-            <div><dt>Запасные</dt><dd>{c.reserves.length ? c.reserves.map((r) => <span key={r.id} className="reserve">{r.name} <span className="dim">{r.ms !== null ? `${Math.round(r.ms)} мс` : r.checked ? 'молчит' : ''}</span></span>) : 'нет'}</dd></div>
+            <div><dt>Запасные</dt><dd>{c.reserves.length ? c.reserves.map((r) => <span key={r.id} className="reserve" title={r.name}><span className="name">{r.name}</span> <span className="dim">{r.ms !== null ? `${Math.round(r.ms)} мс` : r.checked ? 'молчит' : ''}</span></span>) : 'нет'}</dd></div>
             {guard && <div><dt>Защита</dt><dd>{guard.state === 'failed' ? <span className="wrong">не включилась</span> : <span title={`Если VPN прервётся, эти программы останутся без интернета: ${guard.apps.join(', ')}`}>{names}</span>}</dd></div>}
             <div><dt>Через VPN</dt><dd><button className="inline" onClick={onSplit} title="Выбрать сайты и программы">{what}</button>{c.since && <span className="dim"> {duration(now - c.since)}</span>}</dd></div>
           </dl>
@@ -127,6 +131,18 @@ export function Panel({ state, onConnect, onDisconnect, onMode, onLog, onSplit, 
         </button>
       )}
     </section>
+  )
+}
+
+/** Включённый сервер сбоит, а запасной работает лучше: спрашиваем, прежде чем рвать связь. */
+export function Offer({ advice, onSwitch, onDismiss }: { advice: NonNullable<ConnectionView['advice']>; onSwitch(id: string): void; onDismiss(): void }) {
+  const slow = advice.why === 'slow'
+  return (
+    <div className="offer" role="group" aria-label="Предложение сменить сервер">
+      <p>{slow ? 'Сервер стал медленнее.' : 'Сервер работает с перебоями.'} «{advice.name}» сейчас {slow ? 'быстрее' : 'стабильнее'}.</p>
+      <button className="yes" onClick={() => onSwitch(advice.id)} title="Связь прервётся на пару секунд">Переключиться</button>
+      <button onClick={onDismiss} title="Час не напоминать">Не сейчас</button>
+    </div>
   )
 }
 

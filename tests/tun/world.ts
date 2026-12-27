@@ -17,7 +17,7 @@ const FAKE = '/var/tmp/fakemac'
 export const ME = '192.168.77.2'
 const SITE = '198.51.100.10'
 const DNS = '198.51.100.53'
-const SERVERS = ['198.51.100.21', '198.51.100.22', '198.51.100.23', '198.51.100.24']
+const SERVERS = ['198.51.100.21', '198.51.100.22', '198.51.100.23', '198.51.100.24', '198.51.100.25', '198.51.100.26']
 const POISON = '198.51.100.66'
 
 export function resetMac() {
@@ -150,7 +150,7 @@ async function main() {
     if (req.url === '/big') return void res.end(Buffer.alloc(20 << 20, 7))
     res.end(ip)
   }
-  const tlsSite = https.createServer({ cert: pem, key: keyPem, ALPNProtocols: ['h2', 'http/1.1'] }, site).listen(443, SITE)
+  const tlsSite = https.createServer({ cert: pem, key: keyPem, ALPNProtocols: ['h2', 'http/1.1'], keepAliveTimeout: 60_000 }, site).listen(443, SITE)
   tlsSite.on('tlsClientError', () => {})
   http.createServer(site).listen(80, SITE)
   // Подменённый ответ DNS ведёт сюда. Если кто-то дошёл, значит, имя узнали мимо VPN.
@@ -182,7 +182,26 @@ async function main() {
     `vless://${ids[3]}@srv4.test:8443?encryption=none&type=xhttp&path=%2Fx&mode=auto&${real}#${encodeURIComponent('🇸🇪 Швеция')}`,
   ]
   subscription = Buffer.from(links.join('\n')).toString('base64')
-  const procs: (ChildProcess | null)[] = [null, null, null, null]
+  // Ещё два сервера для проверок, где нужна подписка побольше. В обычную они не входят.
+  const extra = [4, 5].map((i) => {
+    const pass = randomUUID()
+    inbound.push({ protocol: 'trojan', settings: { clients: [{ password: pass }] }, streamSettings: { method: 'raw', ...tls(['http/1.1']) } })
+    return `trojan://${pass}@${SERVERS[i]}:8443?type=tcp&security=tls&sni=site.test&fp=chrome&pcs=${pin}#${encodeURIComponent(i === 4 ? '🇨🇭 Швейцария' : '🇬🇧 Длинное Название | Великобритания')}`
+  })
+  const procs: (ChildProcess | null)[] = SERVERS.map(() => null)
+  /** Скачущий сервер: то и дело замирает на полсекунды. Промежутки случайные, чтобы не совпасть с ритмом проверок. */
+  const shakes = new Map<number, NodeJS.Timeout>()
+  const shake = (i: number, on: boolean, all = false) => {
+    const kill = (s: NodeJS.Signals) => (all ? procs : [procs[i]]).forEach((p) => p?.kill(s))
+    clearTimeout(shakes.get(i))
+    shakes.delete(i)
+    kill('SIGCONT')
+    const step = (stop: boolean) => {
+      kill(stop ? 'SIGSTOP' : 'SIGCONT')
+      shakes.set(i, setTimeout(step, stop ? 500 : 200 + Math.random() * 800, !stop))
+    }
+    if (on) step(true)
+  }
   const start = async (i: number) => {
     if (procs[i]) return
     const cfg = {
@@ -200,16 +219,18 @@ async function main() {
     procs[i]?.kill('SIGKILL')
     procs[i] = null
   }
-  for (let i = 0; i < 4; i++) await start(i)
+  for (let i = 0; i < SERVERS.length; i++) await start(i)
 
   // Пульт стенда: клиент управляет «миром» из своего пространства по домашней сети.
   http.createServer(async (req, res) => {
     const u = new URL(req.url!, 'http://x')
     const i = Number(u.searchParams.get('i'))
     let out: unknown = 'ok'
-    if (u.pathname === '/info') out = { ca: pem, links, me: ME, servers: SERVERS }
+    if (u.pathname === '/info') out = { ca: pem, links, extra, me: ME, servers: SERVERS }
     else if (u.pathname === '/kill') stop(i)
     else if (u.pathname === '/start') await start(i)
+    else if (u.pathname === '/shake') shake(i, u.searchParams.get('on') === '1', u.searchParams.get('all') === '1')
+    else if (u.pathname === '/more') subscription = Buffer.from([...links, ...(u.searchParams.get('on') === '1' ? extra : [])].join('\n')).toString('base64')
     else if (u.pathname === '/silent') sh(`nft delete table inet lab 2>/dev/null; nft 'table inet lab { chain c { type filter hook input priority 0; policy accept; ip daddr ${SERVERS[i]} drop; }; }'`)
     else if (u.pathname === '/internet-off') sh(`nft delete table inet lab 2>/dev/null; nft 'table inet lab { chain c { type filter hook input priority 0; policy accept; iif w0 ip daddr 198.51.100.0/24 drop; }; }'`)
     else if (u.pathname === '/internet-on') sh('nft delete table inet lab 2>/dev/null; true')
@@ -217,7 +238,7 @@ async function main() {
     else if (u.pathname === '/clear') (log.site.length = 0), (log.dns.length = 0), (log.udp.length = 0)
     else if (u.pathname === '/publish') release = { version: u.searchParams.get('v')!, file: Buffer.concat(await req.toArray()) }
     else if (u.pathname === '/plan') plan = { used: Number(u.searchParams.get('used')), days: Number(u.searchParams.get('days')) }
-    else if (u.pathname === '/reset') resetMac(), (release = null), (plan = { used: 38, days: 18 })
+    else if (u.pathname === '/reset') resetMac(), SERVERS.forEach((_, k) => shake(k, false)), (release = null), (plan = { used: 38, days: 18 })
     else if (u.pathname === '/swap') {
       // Ответ уходит раньше, чем пропадёт связь.
       const [from, to] = [u.searchParams.get('from'), u.searchParams.get('to')]
@@ -226,7 +247,7 @@ async function main() {
     res.end(JSON.stringify(out))
   }).listen(9999, '192.168.77.1', () => console.log('МИР ГОТОВ'))
   const quit = () => {
-    for (let i = 0; i < 4; i++) stop(i)
+    for (let i = 0; i < SERVERS.length; i++) stop(i)
     sweep()
     sh('nft delete table inet lab 2>/dev/null; ip netns del client; rm -f /etc/sudoers.d/tonnel-lab; true')
     process.exit(0)

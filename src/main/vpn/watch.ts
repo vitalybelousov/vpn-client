@@ -1,6 +1,7 @@
 import { HttpRoute } from '../probe/httpRoute.ts'
 import { openTunnel, RouteError, type Endpoint } from '../probe/tunnel.ts'
 import type { RouteAccess } from '../core/coreProcess.ts'
+import type { Sample } from './advice.ts'
 
 const TIMING = { timeoutMs: 2500, connectTimeoutMs: 3000 }
 
@@ -16,6 +17,8 @@ export class Watch {
   #signal: AbortSignal
   #busy: Promise<CheckResult> | null = null
   last: CheckResult | null = null
+  /** Последние проверки: по ним видно, ровно ли сервер работает. */
+  history: Sample[] = []
 
   constructor(access: RouteAccess, endpoint: Endpoint, signal: AbortSignal) {
     this.#route = new HttpRoute(access, endpoint, TIMING)
@@ -24,8 +27,10 @@ export class Watch {
   }
 
   check(): Promise<CheckResult> {
+    const t = Date.now()
     return (this.#busy ??= this.#once().then((r) => {
       this.last = r
+      this.history = [...this.history, { t, ms: r.ms, shaky: r.retried }].slice(-120)
       return r
     }).finally(() => (this.#busy = null)))
   }

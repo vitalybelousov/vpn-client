@@ -2,15 +2,20 @@ import type { Metrics, NodeView, Probe, Series, Verdict } from './types.ts'
 
 export const SPIKE_OVER_MEDIAN_MS = 50
 export const MIN_SUCCESS_SHARE = 0.95
+/** Настолько выше обычного отклика ответ считается большим скачком: его уже слышно в звонке и видно в игре. */
+export const JUMP_MS = 100
+/** Во сколько миллисекунд отклика обходится каждый большой скачок после первого. */
+const JUMP_COST_MS = 25
 
 /**
  * Оценка сервера в миллисекундах, меньше — лучше: обычный отклик и штрафы за неровность.
  * Стабильность важнее отклика, поэтому каждый штраф вдвое тяжелее самой задержки, а один процент потерь стоит 40 мс.
+ * Один большой скачок прощаем: его часто даёт Wi‑Fi. Повторные стоят дорого, хотя P95 их и не замечает.
  * Оценка никогда не ниже P95: на этом держится досрочный отсев в быстром поиске.
  */
-export function stabilityScore(m: Pick<Metrics, 'median' | 'p95' | 'jitter' | 'failurePct'>): number | null {
+export function stabilityScore(m: Pick<Metrics, 'median' | 'p95' | 'jitter' | 'failurePct'> & { jumps?: number }): number | null {
   if (m.median === null || m.p95 === null || m.jitter === null || m.failurePct === null) return null
-  return m.median + 2 * (m.p95 - m.median) + 4 * m.jitter + LOSS_MS * m.failurePct
+  return m.median + 2 * (m.p95 - m.median) + 4 * m.jitter + LOSS_MS * m.failurePct + JUMP_COST_MS * Math.max(0, (m.jumps ?? 0) - 1)
 }
 
 /** Во сколько миллисекунд отклика обходится каждый процент потерянных ответов. */
@@ -29,6 +34,28 @@ export function p95(sorted: number[]): number | null {
   // 0.95 × 20 в двоичной арифметике может дать 19.000000000000004, поэтому считаем в целых.
   return n ? sorted[Math.ceil((95 * n) / 100) - 1]! : null
 }
+
+/** Большие скачки: номера плохих ответов, идущие подряд — один скачок. Потерянный ответ (null) скачок не обрывает. */
+export function jumpRuns(values: (number | null)[], med: number): number[][] {
+  const runs: number[][] = []
+  let open = false
+  values.forEach((v, i) => {
+    if (v === null) return
+    if (v <= med + JUMP_MS) return void (open = false)
+    if (open) runs.at(-1)!.push(i)
+    else runs.push([i])
+    open = true
+  })
+  return runs
+}
+
+/** Насколько плохие ответы отстоят от обычного. По этому числу список пишет «ровно» или «скачет». */
+export const spread = (m: Pick<Metrics, 'median' | 'p95' | 'jitter' | 'failurePct'> & { jumps?: number }): number | null =>
+  m.median === null || m.p95 === null ? null : m.p95 - m.median + (m.jitter ?? 0) + (m.failurePct ?? 0) * 10 + 10 * Math.max(0, (m.jumps ?? 0) - 1)
+
+/** Дальше этого сервер уже «скачет». */
+export const STEADY_SPREAD = 35
+export const isSteady = (m: Parameters<typeof spread>[0]) => (spread(m) ?? Infinity) <= STEADY_SPREAD
 
 /** Среднее |разностей| соседних успешных проб. Через пропуск, ошибку и переподключение пары не строим. */
 export function jitter(probes: Probe[]): number | null {
@@ -52,7 +79,10 @@ export function computeMetrics(probes: Probe[], planned: number, thresholdMs: nu
   const timeouts = probes.filter((p) => p.status === 'timeout').length
   const med = median(sorted)
   const p = p95(sorted)
-  const j = jitter(probes)
+  const jumps = med === null ? [] : jumpRuns(probes.map((x) => (x.status === 'ok' ? x.ms : null)), med)
+  // Единственный скачок в ровность не входит: пары с ним пропускаем.
+  const calm = jumps.length === 1 ? jitter(probes.filter((_, i) => !jumps[0]!.includes(i))) : null
+  const j = calm ?? jitter(probes)
   const failurePct = attempts ? (failures / attempts) * 100 : null
   return {
     attempts,
@@ -70,7 +100,8 @@ export function computeMetrics(probes: Probe[], planned: number, thresholdMs: nu
     failurePct,
     spikes: med === null ? 0 : ok.filter((v) => v > med + SPIKE_OVER_MEDIAN_MS).length,
     aboveThreshold: ok.filter((v) => v > thresholdMs).length,
-    score: stabilityScore({ median: med, p95: p, jitter: j, failurePct }),
+    jumps: jumps.length,
+    score: stabilityScore({ median: med, p95: p, jitter: j, failurePct, jumps: jumps.length }),
   }
 }
 
