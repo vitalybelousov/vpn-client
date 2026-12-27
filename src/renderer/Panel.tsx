@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react'
 import { jitterWord, pingStats } from '../shared/live.ts'
 import { volume } from '../shared/plan.ts'
+import { splitSummary } from '../shared/split.ts'
 import type { AppState, ConnectionView, Ping, VpnMode } from '../shared/vpn.ts'
+import { Next } from './icons.tsx'
 import { Portal } from './Portal.tsx'
 
 const country = new Intl.DisplayNames(['ru'], { type: 'region' })
@@ -28,9 +30,10 @@ interface Props {
   onDisconnect(): void
   onMode(m: VpnMode): void
   onLog(): void
+  onSplit(): void
 }
 
-export function Panel({ state, onConnect, onDisconnect, onMode, onLog }: Props) {
+export function Panel({ state, onConnect, onDisconnect, onMode, onLog, onSplit }: Props) {
   const c = state.connection
   const off = c.phase === 'off'
   const scanning = off && state.search?.kind === 'scan'
@@ -40,6 +43,7 @@ export function Panel({ state, onConnect, onDisconnect, onMode, onLog }: Props) 
     return () => clearInterval(t)
   }, [])
   const last = c.log[0]
+  const what = splitSummary(state.prefs.split, state.prefs.russianDirect, off ? state.prefs.mode : c.mode)
   const ping = pingStats(c.pings)
   return (
     <section className={`panel phase-${scanning ? 'starting' : c.phase}`} aria-label="Подключение">
@@ -61,7 +65,7 @@ export function Panel({ state, onConnect, onDisconnect, onMode, onLog }: Props) 
             </div>
           )}
           <fieldset className="modes" disabled={scanning}>
-            <legend>Что пускать через VPN</legend>
+            <legend>Режим</legend>
             {MODES.map(([m, name, hint]) => (
               <label key={m} className={state.prefs.mode === m ? 'on' : ''}>
                 <input type="radio" name="mode" checked={state.prefs.mode === m} onChange={() => onMode(m)} />
@@ -69,6 +73,7 @@ export function Panel({ state, onConnect, onDisconnect, onMode, onLog }: Props) 
               </label>
             ))}
           </fieldset>
+          <button className="what" onClick={onSplit}><span><b>Что идёт через VPN</b><small>{what[0]!.toUpperCase() + what.slice(1)}</small></span><Next /></button>
         </>
       ) : (
         <div className="live">
@@ -79,7 +84,7 @@ export function Panel({ state, onConnect, onDisconnect, onMode, onLog }: Props) 
             <div title="Прошло через VPN с момента подключения"><dt>Трафик</dt><dd>{c.traffic ? <><span role="img" aria-label="Скачано">↓</span> {volume(c.traffic.down)} <span className="sent" role="img" aria-label="Отправлено">↑</span> {volume(c.traffic.up)}</> : '—'}</dd></div>
             <div><dt>Вас видят из</dt><dd>{c.exit && c.phase === 'on' ? <>{c.exit.country ? country.of(c.exit.country) : 'другой страны'} <span className="dim">{c.exit.ip}</span></> : c.phase === 'on' ? 'уточняю…' : '—'}</dd></div>
             <div><dt>Запасные</dt><dd>{c.reserves.length ? c.reserves.map((r) => <span key={r.id} className="reserve">{r.name} <span className="dim">{r.ms !== null ? `${Math.round(r.ms)} мс` : r.checked ? 'молчит' : ''}</span></span>) : 'нет'}</dd></div>
-            <div><dt>Через VPN</dt><dd>{c.mode === 'tun' ? 'весь трафик' : 'браузеры и программы'}{c.since && <span className="dim"> {duration(now - c.since)}</span>}</dd></div>
+            <div><dt>Через VPN</dt><dd><button className="inline" onClick={onSplit} title="Выбрать сайты и программы">{what}</button>{c.since && <span className="dim"> {duration(now - c.since)}</span>}</dd></div>
           </dl>
         </div>
       )}

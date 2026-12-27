@@ -1,7 +1,9 @@
 import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import type { Warned } from '../shared/plan.ts'
+import { NO_SPLIT, type AppRule, type Route, type SiteRule, type Split } from '../shared/split.ts'
 import type { Plan } from './import/plan.ts'
+import { parseAddress } from './vpn/split.ts'
 
 export interface Cipher {
   available(): boolean
@@ -44,9 +46,26 @@ export interface Prefs {
   mode: 'proxy' | 'tun'
   autoSwitch: boolean
   russianDirect: boolean
+  /** Какие сайты и программы идут через VPN, а какие мимо. */
+  split: Split
 }
 
-export const DEFAULT_PREFS: Prefs = { mode: 'proxy', autoSwitch: true, russianDirect: false }
+export const DEFAULT_PREFS: Prefs = { mode: 'proxy', autoSwitch: true, russianDirect: false, split: NO_SPLIT }
+
+/** Файл настроек могли поправить руками. Негодные правила пропускаем: из-за одного ядро не приняло бы всю конфигурацию. */
+function readSplit(v: unknown): Split {
+  const d = (v && typeof v === 'object' ? v : {}) as Partial<Record<keyof Split, unknown>>
+  const list = (x: unknown) => (Array.isArray(x) ? x : []).filter((r): r is Record<string, unknown> => !!r && typeof r === 'object' && (r.route === 'vpn' || r.route === 'direct'))
+  const sites = list(d.sites).flatMap((r): SiteRule[] => {
+    try {
+      return [{ address: parseAddress(String(r.address)), route: r.route as Route }]
+    } catch {
+      return []
+    }
+  })
+  const apps = list(d.apps).flatMap((r): AppRule[] => (typeof r.path === 'string' && /^\/.+\.app$/i.test(r.path) && typeof r.name === 'string' ? [{ path: r.path, name: r.name, route: r.route as Route }] : []))
+  return { rest: d.rest === 'direct' ? 'direct' : 'vpn', apps, sites }
+}
 
 /** Замена файла целиком: при сбое на диске останется либо старый, либо новый. */
 function writeAtomic(file: string, data: string | Buffer) {
@@ -107,7 +126,7 @@ export class Store {
   loadPrefs(): Prefs {
     try {
       const d = JSON.parse(readFileSync(this.#prefs, 'utf8')) as Partial<Prefs>
-      return { mode: d.mode === 'tun' ? 'tun' : 'proxy', autoSwitch: d.autoSwitch !== false, russianDirect: d.russianDirect === true }
+      return { mode: d.mode === 'tun' ? 'tun' : 'proxy', autoSwitch: d.autoSwitch !== false, russianDirect: d.russianDirect === true, split: readSplit(d.split) }
     } catch {
       return { ...DEFAULT_PREFS }
     }

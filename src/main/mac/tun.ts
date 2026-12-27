@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { buildTunConfig, TUN_LOCAL, type LocalPorts } from '../vpn/config.ts'
+import { buildTunConfig, TUN_LOCAL, type LocalPorts, type ProcessRules } from '../vpn/config.ts'
 import { MacError, q, run } from './shell.ts'
 
 /**
@@ -103,12 +103,18 @@ function freeName(): string {
   }
 }
 
+/**
+ * Путь к программе может быть на русском, а настройки идут через osascript и оболочку.
+ * Без букв вне ASCII они дойдут байт в байт, и путь совпадёт с тем, что видит ядро.
+ */
+export const asciiJson = (v: unknown) => JSON.stringify(v).replace(/[\u007f-\uffff]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`)
+
 export interface TunHandle {
   name: string
   stop(): Promise<boolean>
 }
 
-export async function startTun(o: { signal: AbortSignal; core: string; sha256: string | null; dir: string; link: NonNullable<LocalPorts['link']>; ipv6: boolean; dns: { apply: string; restore: string } }): Promise<TunHandle> {
+export async function startTun(o: { signal: AbortSignal; core: string; sha256: string | null; dir: string; link: NonNullable<LocalPorts['link']>; ipv6: boolean; apps: ProcessRules; dns: { apply: string; restore: string } }): Promise<TunHandle> {
   const name = freeName()
   const stopFile = path.join(o.dir, `stop-${name}`)
   const stop = async () => {
@@ -120,7 +126,7 @@ export async function startTun(o: { signal: AbortSignal; core: string; sha256: s
     await runAsAdmin(tunScript({
       core: o.core,
       sha256: o.sha256 ?? createHash('sha256').update(readFileSync(o.core)).digest('hex'),
-      config: JSON.stringify(buildTunConfig(name, o.link, o.ipv6)),
+      config: asciiJson(buildTunConfig(name, o.link, o.ipv6, o.apps)),
       name, stopFile, appPid: process.pid, dnsApply: o.dns.apply || ':', dnsRestore: o.dns.restore || ':',
     }), o.signal)
   } catch (e) {

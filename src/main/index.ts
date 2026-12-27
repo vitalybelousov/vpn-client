@@ -4,6 +4,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSyn
 import originalFs from 'original-fs'
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
+import type { Route } from '../shared/split.ts'
 import { CHANNEL, METHODS, type AppState, type Reply } from '../shared/vpn.ts'
 import { Controller, type ControllerOptions } from './controller.ts'
 import { cleanupLeftovers, CORE_NAME } from './core/runtimeDir.ts'
@@ -127,6 +128,11 @@ function main() {
     })
     controller = new Controller({
       updater,
+      ownApp: mac && app.isPackaged ? path.resolve(process.execPath, '..', '..', '..') : null,
+      icon: async (file) => {
+        const image = await app.getFileIcon(file, { size: 'normal' })
+        return image.isEmpty() ? null : image.toDataURL()
+      },
       coreBinary: test?.core ?? corePath(),
       coreSha256: app.isPackaged && mac ? __CORE_SHA256__ : null,
       version: __APP_VERSION__,
@@ -216,6 +222,12 @@ function main() {
     const file = r.filePaths[0]
     if (!file) return { ok: true }
     return updater!.open(file) ? { ok: true } : { ok: false, error: updater!.view()?.error ?? 'Файл не подошёл' }
+  }
+
+  async function chooseApp(route: Route): Promise<Reply> {
+    const r = await dialog.showOpenDialog(win!, { title: 'Выберите программу', defaultPath: '/Applications', properties: ['openFile'], filters: [{ name: 'Программы', extensions: ['app'] }] })
+    const file = r.filePaths[0]
+    return file ? controller.routeApp(file, route) : { ok: true }
   }
 
   // ───────────── строка меню ─────────────
@@ -313,6 +325,7 @@ function main() {
 
   function registerIpc() {
     const text = (v: unknown) => (typeof v === 'string' ? v : '')
+    const route = (v: unknown): Route | null => (v === 'vpn' || v === 'direct' ? v : null)
     const id = (v: unknown) => (typeof v === 'string' && /^n\d{1,9}$/.test(v) ? v : null)
     const actions: Record<(typeof METHODS)[number], (...a: unknown[]) => unknown> = {
       state: () => controller.state(),
@@ -331,6 +344,12 @@ function main() {
       search: () => controller.search('quick'),
       stopSearch: () => controller.stopSearch(),
       setPrefs: (p) => controller.setPrefs(p && typeof p === 'object' ? (p as Record<string, never>) : {}),
+      setRest: (r) => controller.setRest(route(r) ?? 'vpn'),
+      routeSites: (t, r) => controller.routeSites(text(t).slice(0, 100_000), route(r)),
+      routeApp: (p, r) => controller.routeApp(text(p), route(r)),
+      installedApps: () => controller.installedApps(),
+      chooseApp: (r) => chooseApp(route(r) ?? 'direct'),
+      reconnect: () => controller.reconnect(),
       installUpdate,
       chooseUpdate,
       checkUpdate,

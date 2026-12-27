@@ -9,8 +9,11 @@ import { parseBypass, parseDns, parseInterface, parseProxy, parseServices } from
 import { q } from '../../src/main/mac/shell.ts'
 import { tunScript } from '../../src/main/mac/tun.ts'
 import { Store, type Secrets } from '../../src/main/store.ts'
-import { bindOutbound, buildTunConfig, buildTunnelConfig, DIRECT_ID, directOutbound, hostNames, RUSSIAN_DOMAINS, STATS_ID, statsOutbound, UPSTREAM_DNS } from '../../src/main/vpn/config.ts'
+import { bindOutbound, buildTunConfig, buildTunnelConfig, DIRECT_ID, directOutbound, hostNames, STATS_ID, statsOutbound, UPSTREAM_DNS } from '../../src/main/vpn/config.ts'
+import { compileSites } from '../../src/main/vpn/split.ts'
 import { coreBinary, Lab, type Kind } from '../lab/lab.ts'
+
+const ids = { rest: 'b831381d-6324-4d53-ad4f-8cda48b30811', vpn: 'b831381d-6324-4d53-ad4f-8cda48b30812', direct: 'b831381d-6324-4d53-ad4f-8cda48b30813' }
 
 test('ответы networksetup и route разбираются так, как их пишет macOS', () => {
   expect(parseServices('An asterisk (*) denotes that a network service is disabled.\nWi-Fi\n*Thunderbolt Bridge\niPhone USB\n')).toEqual(['Wi-Fi', 'iPhone USB'])
@@ -30,7 +33,7 @@ test('кавычки в названии сети не превращаются 
 })
 
 test('скрипт с правами администратора понимают dash и bash, адреса серверов и ключи VPN в него не попадают', () => {
-  const config = JSON.stringify(buildTunConfig('utun300', { port: 1234, id: 'b831381d-6324-4d53-ad4f-8cda48b30811' }, true))
+  const config = JSON.stringify(buildTunConfig('utun300', { port: 1234, ids }, true))
   const text = tunScript({ core: "/Applications/Мой 'Tonnel'.app/core", sha256: 'a'.repeat(64), config, name: 'utun300', stopFile: '/tmp/стоп', appPid: 42, dnsApply: ':', dnsRestore: ':' })
   for (const sh of ['dash', 'bash']) execFileSync(sh, ['-n'], { input: text })
   expect(config).toContain('::/0')
@@ -45,8 +48,8 @@ test('ядро принимает конфигурацию подключени�
     for (const iface of [null, 'lo']) {
       const list = [...kinds.map((k) => ({ id: k as string, outbound: bindOutbound(parseLink(lab.link(k)).outbound, iface) })), { id: DIRECT_ID, outbound: directOutbound(iface) }, { id: STATS_ID, outbound: statsOutbound() }]
       const entries = list.map((e, i): CoreEntry => ({ ...e, tag: i + 1, access: { id: e.id, host: '127.0.0.1', port: 30000 + i, user: 'u', pass: 'p' } }))
-      const ports = iface ? { link: { port: 31000, id: 'b831381d-6324-4d53-ad4f-8cda48b30811' } } : { http: 31000 }
-      const cfg = buildTunnelConfig(entries, { activeId: 'trojan-tls', ports, iface, hosts: { 'a.example': ['192.0.2.1'] }, upstreamDns: UPSTREAM_DNS, localDns: ['192.168.1.1'], directDomains: RUSSIAN_DOMAINS }) as any
+      const ports = iface ? { link: { port: 31000, ids } } : { http: 31000 }
+      const cfg = buildTunnelConfig(entries, { activeId: 'trojan-tls', ports, iface, hosts: { 'a.example': ['192.0.2.1'] }, upstreamDns: UPSTREAM_DNS, localDns: ['192.168.1.1'], sites: compileSites([{ address: 'пример.test', route: 'vpn' }, { address: '198.51.100.0/24', route: 'direct' }, { address: '2001:db8::/32', route: 'vpn' }], true), rest: 'vpn' }) as any
       expect(execFileSync(coreBinary(), ['run', '-test', '-config', 'stdin:', '-format', 'json'], { input: JSON.stringify(cfg) }).toString()).toMatch(/Configuration OK/)
       // Прямой выход доступен только служебной проверке, домашней сети и выбранным сайтам. Остальное закрывает заглушка.
       expect(cfg.outbounds[0].protocol).toBe('blackhole')
@@ -84,5 +87,5 @@ test('хранилище: без шифрования ключи не пишут
   expect(store.load()).toBeNull()
   expect(store.locked).toBe(true)
   writeFileSync(path.join(dir, 'settings.json'), '{"mode":"xxx"')
-  expect(store.loadPrefs()).toEqual({ mode: 'proxy', autoSwitch: true, russianDirect: false })
+  expect(store.loadPrefs()).toEqual({ mode: 'proxy', autoSwitch: true, russianDirect: false, split: { rest: 'vpn', apps: [], sites: [] } })
 })

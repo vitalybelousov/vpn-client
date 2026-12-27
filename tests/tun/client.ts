@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { execFile, spawn } from 'node:child_process'
 import dgram from 'node:dgram'
 import dns from 'node:dns/promises'
-import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import https from 'node:https'
 import os from 'node:os'
 import path from 'node:path'
@@ -173,6 +173,36 @@ try {
   await test('российские сайты напрямую', async () => {
     const a = await connect('tun'); await a.c.setPrefs({ russianDirect: true }); assert.equal(await direct('lavka.ru'), info.me); assert.equal(await direct('site.test'), S[0]); await a.c.shutdown()
     const b = await connect('proxy'); await b.c.setPrefs({ russianDirect: true }); assert.equal(await browser('https://lavka.ru/'), info.me); assert.equal(await browser('https://site.test/'), S[0]); await b.c.shutdown()
+  })
+  await test('свои сайты: через VPN и без него, в обоих режимах', async () => {
+    for (const mode of ['tun', 'proxy'] as const) {
+      const see = (h: string) => (mode === 'tun' ? direct(h) : browser(`https://${h}/`))
+      const a = await connect(mode); assert.deepEqual(await a.c.routeSites('https://www.lavka.ru/скидки', 'direct'), { ok: true }); assert.equal(await see('lavka.ru'), info.me); assert.equal(await see('site.test'), S[0])
+      // Свой адрес важнее готового списка. Имя при этом узнаём через VPN: домашний DNS для site.test отвечает подделкой.
+      await a.c.routeSites('lavka.ru', 'vpn'); await a.c.setPrefs({ russianDirect: true }); await world('/clear'); assert.equal(await see('lavka.ru'), S[0])
+      if (mode === 'tun') assert.ok((await world('/log')).dns.every((d: any) => d.at === 'vpn'), 'имя узнали мимо VPN')
+      await a.c.routeSites('lavka.ru', null); await a.c.setPrefs({ russianDirect: false })
+      await a.c.setRest('direct'); await a.c.routeSites('site.test', 'vpn'); assert.equal(await see('site.test'), S[0]); assert.equal(await see('lavka.ru'), info.me); assert.equal(await see('whoami.test'), info.me)
+      assert.equal((await a.c.routeSites('чепуха', 'vpn')).ok, false); assert.equal(a.con().appsOutdated, false); await a.c.shutdown()
+    }
+  })
+  await test('свои программы: через VPN и без него, TCP и UDP', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'Программы ')); const make = (name: string) => { const bin = path.join(dir, `${name}.app`, 'Contents', 'MacOS'); mkdirSync(bin, { recursive: true }); copyFileSync(process.execPath, path.join(bin, name)); return path.join(dir, `${name}.app`) }
+    const G = make('Игра «Х»'), M = make('Мессенджер'); execFile('chmod', ['-R', 'a+rx', dir]); await sleep(300)
+    const code = `const h=process.argv[1];require('node:https').get('https://'+h+'/',{agent:false,rejectUnauthorized:false,timeout:5000},r=>{let t='';r.on('data',b=>t+=b);r.on('end',()=>{const s=require('node:dgram').createSocket('udp4');const end=u=>{console.log(t+' '+u);process.exit()};s.on('message',m=>end(String(m).split(':')[0]));setTimeout(()=>end('нет'),4000);require('node:dns').lookup('game.test',4,(e,a)=>s.send('x',27015,a))})}).on('error',e=>{console.log(e.code);process.exit()})`
+    const from = (p: string, host = 'whoami.test') => new Promise<string>((r) => execFile(path.join(p, 'Contents', 'MacOS', path.basename(p, '.app')), ['-e', code, host], (_e, o) => r(o.trim())))
+    const both = (ip: string) => `${ip} ${ip}`, V = both(S[0]!), D = both(info.me)
+    const a = await connect('proxy'); await a.c.disconnect(); await a.c.setPrefs({ mode: 'tun' }); assert.deepEqual(await a.c.routeApp(G, 'direct'), { ok: true }); await a.c.connect(a.id(NL)); assert.equal(a.con().phase, 'on', JSON.stringify(a.con().error))
+    assert.equal(await from(G), D); assert.equal(await from(M), V); assert.equal(await direct('site.test'), S[0]); assert.equal(a.con().appsOutdated, false)
+    // Адрес важнее программы.
+    await a.c.routeSites('lavka.ru', 'vpn'); assert.equal((await from(G, 'lavka.ru')).split(' ')[0], S[0]); await a.c.routeSites('lavka.ru', null)
+    // Общее правило меняется на ходу, программы ждут нового подключения.
+    await a.c.setRest('direct'); assert.equal(await direct('lavka.ru'), info.me); assert.equal(await from(M), D)
+    await a.c.routeApp(M, 'vpn'); assert.equal(a.con().appsOutdated, true); assert.equal(await from(M), D); await a.c.reconnect(); assert.equal(a.con().phase, 'on'); assert.equal(a.con().appsOutdated, false); assert.equal(a.con().server!.name, NL)
+    assert.equal(await from(M), V); assert.equal(await from(G), D); assert.equal(await direct('lavka.ru'), info.me)
+    // Правила переживают смену сервера и не попадают в счёт VPN.
+    await a.c.connect(a.id(SE)); assert.equal(await from(M), both(S[3]!)); assert.equal(await from(G), D)
+    writeFileSync('/var/tmp/fakemac/osascript', 'cancel'); await a.c.routeApp(M, null); await a.c.reconnect(); assert.equal(a.con().phase, 'off'); assert.match(a.con().error!.text, /Пароль не введён/); await a.c.shutdown()
   })
   await test('авто с нуля и подбор при включённом VPN', async () => {
     await world('/kill?i=0'); const a = await connect('tun', null); assert.notEqual(a.con().server!.name, NL); assert.equal(a.c.state().servers.find((s) => s.name === NL)!.quality!.ok, false)
