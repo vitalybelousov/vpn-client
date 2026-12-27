@@ -2,8 +2,10 @@ import { randomUUID } from 'node:crypto'
 import dns from 'node:dns/promises'
 import https from 'node:https'
 import os from 'node:os'
+import type { Split } from '../../shared/split.ts'
 import type { ConnectionView, LogEntry, Ping, Traffic, VpnMode, VpnPhase } from '../../shared/vpn.ts'
 import { CoreProcess, reservePorts, type Outbound, type RouteAccess } from '../core/coreProcess.ts'
+import { processesOf } from '../mac/apps.ts'
 import type { Guard } from '../mac/guard.ts'
 import {
   currentDns, defaultInterface, dnsScripts, findOtherVpn, hasGlobalIpv6, interfaceTo, listServices, proxyApplyScript, proxyRestoreScript, readProxy, servicesWithTunnelDns,
@@ -11,8 +13,9 @@ import {
 import { MacError, run } from '../mac/shell.ts'
 import { startTun, tunIsUp, type TunHandle } from '../mac/tun.ts'
 import type { Endpoint } from '../probe/tunnel.ts'
-import { bindOutbound, buildTunnelConfig, DIRECT_ID, directOutbound, hostNames, RUSSIAN_DOMAINS, STATS_ID, statsOutbound, UPSTREAM_DNS, type LocalPorts, type TunnelPlan } from './config.ts'
+import { bindOutbound, buildTunnelConfig, DIRECT_ID, directOutbound, hostNames, STATS_ID, statsOutbound, UPSTREAM_DNS, type LocalPorts, type ProcessRules, type TunnelPlan } from './config.ts'
 import { readTraffic } from './traffic.ts'
+import { compileSites } from './split.ts'
 import { fetchThrough, reachable, Watch } from './watch.ts'
 
 export interface Candidate {
@@ -28,7 +31,7 @@ export interface SessionDeps {
   guard: Guard
   /** Все серверы, лучшие впереди. */
   candidates(): Candidate[]
-  settings(): { autoSwitch: boolean; russianDirect: boolean }
+  settings(): { autoSwitch: boolean; russianDirect: boolean; split: Split }
   /** Адрес, по которому проверяются серверы. */
   endpoint: Endpoint
   /** Адреса, по которым видно, есть ли интернет мимо VPN. */
@@ -89,6 +92,8 @@ export class Session {
   /** Сколько прошло через прежние запуски ядра: после перезапуска оно считает с нуля. */
   #earlier: Traffic = { down: 0, up: 0 }
   #tun: TunHandle | null = null
+  /** Какие программы знает туннель. Поменять их на ходу нельзя: для этого нужен пароль. */
+  #tunApps = ''
   #log: LogEntry[] = []
   #dead = new Map<string, number>()
   #lock: Promise<unknown> = Promise.resolve()
@@ -134,7 +139,14 @@ export class Session {
     return {
       phase: this.#phase, mode: this.#mode, error: this.#error, since: this.#since, server: this.#active ? { id: this.#active.id, name: this.#active.name } : null,
       reserves: this.#reserves.map(reserve), pings: this.#pings, exit: this.#exit, traffic: this.#traffic, log: this.#log,
+      appsOutdated: this.#tun !== null && this.connected && JSON.stringify(this.#processes()) !== this.#tunApps,
     }
+  }
+
+  #processes(): ProcessRules {
+    const { apps } = this.#d.settings().split
+    const of = (route: 'vpn' | 'direct') => apps.filter((a) => a.route === route).flatMap((a) => processesOf(a)).sort()
+    return { vpn: of('vpn'), direct: of('direct') }
   }
 
   #set(phase: VpnPhase) {
@@ -213,7 +225,7 @@ export class Session {
     this.#localDns = mode === 'tun' ? await currentDns() : []
 
     const [port] = await reservePorts(1)
-    this.#ports = mode === 'proxy' ? { http: port! } : { link: { port: port!, id: randomUUID() } }
+    this.#ports = mode === 'proxy' ? { http: port! } : { link: { port: port!, ids: { rest: randomUUID(), vpn: randomUUID(), direct: randomUUID() } } }
     this.#check()
 
     const all = this.#d.candidates()
@@ -245,7 +257,9 @@ export class Session {
     this.#d.guard.arm(dnsPlan.restore)
     this.#d.guard.notePid(this.#core!.pid)
     this.#check()
-    this.#tun = await startTun({ signal: this.#abort.signal, core: this.#d.coreBinary, sha256: this.#d.coreSha256, dir: this.#d.guard.dir, link: this.#ports.link!, ipv6: hasGlobalIpv6(), dns: dnsPlan })
+    const apps = this.#processes()
+    this.#tunApps = JSON.stringify(apps)
+    this.#tun = await startTun({ signal: this.#abort.signal, core: this.#d.coreBinary, sha256: this.#d.coreSha256, dir: this.#d.guard.dir, link: this.#ports.link!, ipv6: hasGlobalIpv6(), apps, dns: dnsPlan })
     this.#check()
     if (!(await this.#systemWorks())) throw new SessionError('Туннель включился, но сайты через него не открываются. Прежние настройки возвращены')
   }
@@ -314,10 +328,11 @@ export class Session {
     this.#core = null
     await old?.stop()
     const iface = this.#ports.link ? this.#iface : null
+    const { split, russianDirect } = this.#d.settings()
     const plan: TunnelPlan = {
       activeId: active.id, ports: this.#ports, iface, hosts: this.#hosts,
       upstreamDns: this.#d.upstreamDns ?? UPSTREAM_DNS, localDns: this.#localDns,
-      directDomains: this.#d.settings().russianDirect ? RUSSIAN_DOMAINS : [],
+      sites: compileSites(split.sites, russianDirect), rest: split.rest,
     }
     const routes = [active, ...reserves].map((c) => ({ id: c.id, outbound: bindOutbound(c.outbound, iface) }))
     routes.push({ id: DIRECT_ID, outbound: directOutbound(iface) }, { id: STATS_ID, outbound: statsOutbound() })

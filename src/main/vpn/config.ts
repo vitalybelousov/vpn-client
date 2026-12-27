@@ -1,5 +1,7 @@
 import net from 'node:net'
+import type { Route } from '../../shared/split.ts'
 import type { CoreEntry, Outbound } from '../core/coreProcess.ts'
+import { groupSites, PRIVATE_NETWORKS, type CompiledSite } from './split.ts'
 
 type Obj = Record<string, unknown>
 
@@ -11,15 +13,22 @@ export const DIRECT_ID = 'direct'
 /** Служебный маршрут к счётчикам самого ядра. Наружу не ведёт. */
 export const STATS_ID = 'stats'
 
+/**
+ * Полосы между двумя ядрами. Какая программа открыла соединение, видно только первому ядру, оно с правами администратора.
+ * Второму оно говорит об этом выбором ключа: rest — программа без своего правила.
+ */
+export type Lane = 'rest' | Route
+export const LANES: Lane[] = ['rest', 'vpn', 'direct']
+
 export interface LocalPorts {
   /** Вход для системного прокси. Без пароля: macOS не умеет хранить его для системных настроек. */
   http?: number
   /**
-   * Вход для туннеля. Закрыт случайным ключом на один сеанс.
+   * Вход для туннеля. Закрыт случайными ключами на один сеанс, по одному на полосу.
    * Не SOCKS намеренно: у SOCKS игровой UDP живёт отдельно от соединения и после смены сервера
    * молча уходит в пустоту. Здесь UDP едет внутри соединения и вместе с ним начинается заново.
    */
-  link?: { port: number; id: string }
+  link?: { port: number; ids: Record<Lane, string> }
 }
 
 export interface TunnelPlan {
@@ -32,12 +41,13 @@ export interface TunnelPlan {
   upstreamDns: string[]
   /** DNS домашней сети: для сайтов, которые идут напрямую. */
   localDns: string[]
-  directDomains: string[]
+  /** Правила для сайтов, самые важные впереди. */
+  sites: CompiledSite[]
+  /** Куда идёт всё, для чего нет правила. */
+  rest: Route
 }
 
 export const UPSTREAM_DNS = ['https://1.1.1.1/dns-query', 'https://8.8.8.8/dns-query']
-export const RUSSIAN_DOMAINS = ['domain:ru', 'domain:su', 'domain:xn--p1ai', 'domain:vk.com', 'domain:vk.me', 'domain:userapi.com', 'domain:yandex.net', 'domain:yandex.com', 'domain:yastatic.net', 'domain:mycdn.me', 'domain:gosuslugi.ru']
-const PRIVATE_NETWORKS = ['0.0.0.0/8', '10.0.0.0/8', '100.64.0.0/10', '127.0.0.0/8', '169.254.0.0/16', '172.16.0.0/12', '192.168.0.0/16', '224.0.0.0/4', '255.255.255.255/32', '::1/128', 'fc00::/7', 'fe80::/10', 'ff00::/8']
 
 /** Адрес сервера в разобранной конфигурации. */
 export function hostOf(o: Outbound): string | null {
@@ -83,12 +93,13 @@ export function buildTunnelConfig(entries: CoreEntry[], p: TunnelPlan): Obj {
   const active = `out-${entries.find((e) => e.id === p.activeId)!.tag}`
   const direct = `out-${entries.find((e) => e.id === DIRECT_ID)!.tag}`
   const stats = entries.find((e) => e.id === STATS_ID)
+  const groups = groupSites(p.sites)
   const main: Obj[] = []
   if (p.ports.http) main.push({ tag: 'main', listen: '127.0.0.1', port: p.ports.http, protocol: 'http', settings: {} })
   if (p.ports.link) {
     main.push({
       tag: 'main', listen: '127.0.0.1', port: p.ports.link.port, protocol: 'vless',
-      settings: { clients: [{ id: p.ports.link.id }], decryption: 'none' },
+      settings: { clients: LANES.map((lane) => ({ id: p.ports.link!.ids[lane], email: lane })), decryption: 'none' },
       // Имя сайта узнаём только для правил. Адрес назначения не подменяем: иначе ломаются программы с нестандартным TLS.
       sniffing: { enabled: true, destOverride: ['http', 'tls', 'quic'], routeOnly: true },
     })
@@ -103,16 +114,21 @@ export function buildTunnelConfig(entries: CoreEntry[], p: TunnelPlan): Obj {
     )
   }
   rules.push({ ...from, ip: PRIVATE_NETWORKS, outboundTag: direct })
-  if (p.directDomains.length) rules.push({ ...from, domain: p.directDomains, outboundTag: direct })
-  if (tun) {
-    rules.push(
+  const send = (route: Route, only: Obj) => {
+    if (route === 'direct') return void rules.push({ ...from, ...only, network: 'tcp,udp', outboundTag: direct })
+    if (tun) {
       // QUIC через Vision не проходит. Отказ сразу переводит браузер на обычное соединение.
-      { ...from, network: 'udp', port: '443', outboundTag: 'block' },
+      rules.push({ ...from, ...only, network: 'udp', port: '443', outboundTag: 'block' })
       // У большинства серверов нет IPv6. Забираем его в туннель и отклоняем, чтобы он не ушёл мимо VPN.
-      { ...from, ip: ['::/0'], outboundTag: 'block' },
-    )
+      const ip = ((only.ip as string[] | undefined) ?? ['::/0']).filter((x) => x.includes(':'))
+      if (ip.length) rules.push({ ...from, ...only, ip, outboundTag: 'block' })
+    }
+    rules.push({ ...from, ...only, network: 'tcp,udp', outboundTag: active })
   }
-  rules.push({ ...from, network: 'tcp,udp', outboundTag: active })
+  // Адрес важнее программы, программа важнее общего правила.
+  for (const g of groups) send(g.route, { [g.kind]: g.match })
+  if (tun) for (const lane of ['vpn', 'direct'] as const) send(lane, { user: [lane] })
+  send(p.rest, {})
 
   return {
     log: { loglevel: 'info', access: 'none', dnsLog: false },
@@ -122,7 +138,10 @@ export function buildTunnelConfig(entries: CoreEntry[], p: TunnelPlan): Obj {
           dns: {
             hosts: p.hosts,
             servers: [
-              ...(p.directDomains.length ? p.localDns.map((address) => ({ address, domains: p.directDomains, skipFallback: true, tag: 'dns-local' })) : []),
+              // Имена сайтов «без VPN» узнаём у домашней сети, остальные только через VPN: чужой DNS мог бы их подменить.
+              // Порядок тот же, что у правил: ядро берёт первый подошедший сервер.
+              ...groups.filter((g) => g.kind === 'domain').flatMap((g) =>
+                (g.route === 'direct' ? p.localDns : p.upstreamDns).map((address) => ({ address, domains: g.match, skipFallback: true, tag: g.route === 'direct' ? 'dns-local' : 'dns-remote' }))),
               ...p.upstreamDns.map((address) => ({ address, tag: 'dns-remote' })),
             ],
             queryStrategy: 'UseIPv4',
@@ -150,14 +169,20 @@ export function buildTunnelConfig(entries: CoreEntry[], p: TunnelPlan): Obj {
   }
 }
 
-/** Конфигурация части с правами администратора. Ключей VPN в ней нет: только туннель и локальный вход. */
-export function buildTunConfig(name: string, link: NonNullable<LocalPorts['link']>, ipv6: boolean): Obj {
+/** Как узнать программы, у которых есть своё правило: папка, если на конце косая черта, иначе имя процесса. */
+export type ProcessRules = Record<Route, string[]>
+
+/** Конфигурация части с правами администратора. Ключей VPN в ней нет: только туннель, выбранные программы и локальный вход. */
+export function buildTunConfig(name: string, link: NonNullable<LocalPorts['link']>, ipv6: boolean, apps: ProcessRules = { vpn: [], direct: [] }): Obj {
+  const rules = (['vpn', 'direct'] as const).filter((r) => apps[r].length).map((r) => ({ type: 'field', inboundTag: ['tun'], process: apps[r], outboundTag: r }))
   return {
     log: { loglevel: 'warning', access: 'none' },
     inbounds: [{
       tag: 'tun', protocol: 'tun',
       settings: { name, mtu: 1500, gateway: [`${TUN_GATEWAY}/30`], autoSystemRoutingTable: ipv6 ? ['0.0.0.0/0', '::/0'] : ['0.0.0.0/0'], autoOutboundsInterface: 'auto' },
     }],
-    outbounds: [{ tag: 'app', protocol: 'vless', settings: { address: '127.0.0.1', port: link.port, id: link.id, encryption: 'none' } }],
+    // Первый выход берётся для трафика без правила. Прямого выхода здесь нет: дорогу выбирает второе ядро.
+    outbounds: LANES.map((lane) => ({ tag: lane, protocol: 'vless', settings: { address: '127.0.0.1', port: link.port, id: link.ids[lane], encryption: 'none' } })),
+    ...(rules.length ? { routing: { domainStrategy: 'AsIs', rules } } : {}),
   }
 }

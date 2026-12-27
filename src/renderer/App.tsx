@@ -3,13 +3,14 @@ import type { AppState, Bridge, Reply } from '../shared/vpn.ts'
 import { Close } from './icons.tsx'
 import { Panel } from './Panel.tsx'
 import { Servers, Update } from './Servers.tsx'
+import { SplitSettings } from './Split.tsx'
 
 const api = (window as unknown as { tonnel: Bridge }).tonnel
 const clock = new Intl.DateTimeFormat('ru-RU', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
 
 export function App() {
   const [state, setState] = useState<AppState | null>(null)
-  const [dialog, setDialog] = useState<'settings' | 'log' | null>(null)
+  const [dialog, setDialog] = useState<'settings' | 'log' | 'split' | null>(null)
   const [toast, setToast] = useState<{ text: string; bad: boolean } | null>(null)
 
   useEffect(() => {
@@ -41,12 +42,11 @@ export function App() {
   return (
     <div className="app">
       {badge}
-      <Panel state={state} onConnect={(force) => void act(api.connect(null, force))} onDisconnect={() => void act(state.search?.kind === 'scan' ? api.stopSearch() : api.disconnect())} onMode={(mode) => void act(api.setPrefs({ mode }))} onLog={() => setDialog('log')} />
+      <Panel state={state} onConnect={(force) => void act(api.connect(null, force))} onDisconnect={() => void act(state.search?.kind === 'scan' ? api.stopSearch() : api.disconnect())} onMode={(mode) => void act(api.setPrefs({ mode }))} onLog={() => setDialog('log')} onSplit={() => setDialog('split')} />
       <Servers state={state} onPick={(id) => void act(api.connect(id))} onSearch={() => void act(api.search())} onStopSearch={() => void act(api.stopSearch())} onRefresh={() => void act(api.refresh(), 'Подписка обновлена')} onProvider={() => void act(api.openProvider())} onSettings={() => setDialog('settings')} onUpdate={() => void api.installUpdate()} onDismissUpdate={() => void act(api.dismissUpdate())} />
       {dialog === 'settings' && (
         <Dialog title="Настройки" onClose={() => setDialog(null)}>
           <Toggle on={state.prefs.autoSwitch} onChange={(autoSwitch) => void act(api.setPrefs({ autoSwitch }))} title="Менять сервер, если он пропал" text="Приложение проверяет сервер каждые две секунды. Если он молчит, переключается на запасной сам. Обратно не возвращается, чтобы не рвать соединения второй раз." />
-          <Toggle on={state.prefs.russianDirect} onChange={(russianDirect) => void act(api.setPrefs({ russianDirect }))} title="Российские сайты напрямую" text="Адреса .ru, .рф, .su, ВКонтакте и Яндекс открываются мимо VPN: банкам и госуслугам часто нужен российский адрес." />
           <Version version={state.version} onFound={() => setDialog(null)} />
           <div className="actions">
             <button onClick={() => { setDialog(null); void act(api.chooseUpdate()) }}>Обновить из файла…</button>
@@ -54,6 +54,11 @@ export function App() {
             <Confirm label="Удалить подписку" sure="Точно удалить?" onYes={() => { setDialog(null); void act(api.forget()) }} />
           </div>
           <p className="fine">Отчёт не содержит ссылок, ключей и адресов. Подписка хранится только на этом компьютере в зашифрованном виде.</p>
+        </Dialog>
+      )}
+      {dialog === 'split' && (
+        <Dialog title="Что идёт через VPN" onClose={() => setDialog(null)}>
+          <SplitSettings state={state} api={api} act={(work) => void act(work)} onReconnect={() => { setDialog(null); void act(api.reconnect()) }} />
         </Dialog>
       )}
       {dialog === 'log' && (

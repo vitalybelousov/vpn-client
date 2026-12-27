@@ -2,6 +2,7 @@ import os from 'node:os'
 import { computeMetrics, exclusionReason, screeningVerdict } from '../shared/metrics.ts'
 import { DEFAULT_SETTINGS, type Settings } from '../shared/types.ts'
 import { planWarnings, type PlanView } from '../shared/plan.ts'
+import type { InstalledApp, Route, Split } from '../shared/split.ts'
 import type { AppState, Reply, SearchView, ServerView, UpdateView } from '../shared/vpn.ts'
 import { buildCoreConfig, CoreProcess, CoreStartError, findRejectedRoutes } from './core/coreProcess.ts'
 import { Runner, type NodeState } from './engine/runner.ts'
@@ -10,6 +11,7 @@ import { downloadSubscription, limitError, trustedRoots } from './import/downloa
 import { fingerprintOf, kinOf } from './import/node.ts'
 import { HAPP_MESSAGE, ImportError, parseSource, unwrapHappLink, type ImportedNode } from './import/parse.ts'
 import { parsePlan, type Plan, type PlanMeta } from './import/plan.ts'
+import { displayNames, listApps, resolveApp } from './mac/apps.ts'
 import type { Guard } from './mac/guard.ts'
 import { servicesWithTunnelDns } from './mac/network.ts'
 import { q, run } from './mac/shell.ts'
@@ -19,6 +21,7 @@ import { parseEndpoint, type Endpoint } from './probe/tunnel.ts'
 import type { Prefs, Quality, Secrets, Store } from './store.ts'
 import { bindOutbound } from './vpn/config.ts'
 import { Session, type Candidate } from './vpn/session.ts'
+import { AddressError, parseAddress } from './vpn/split.ts'
 
 type Entry = ImportedNode & { fp: string; state: NodeState }
 
@@ -30,9 +33,13 @@ export interface ControllerOptions {
   store: Store
   guard: Guard
   device: DeviceRegistry
+  /** Значок программы для списка. */
+  icon?(path: string): Promise<string | null>
+  /** Папка самого приложения: в списке программ ему не место. */
+  ownApp?: string | null
   updater?: { view(): UpdateView | null }
   /** Подмены для локального стенда. */
-  test?: { ca: string[]; probeUrl: string; internetUrl: string; whoamiUrl: string; upstreamDns?: string[]; finalMs?: number; timing?: Partial<Settings> }
+  test?: { ca: string[]; probeUrl: string; internetUrl: string; whoamiUrl: string; upstreamDns?: string[]; finalMs?: number; timing?: Partial<Settings>; appDirs?: string[] }
   onState(s: AppState): void
   notify(text: string): void
 }
@@ -71,6 +78,7 @@ export class Controller {
   /** Когда в последний раз пробовали обновить подписку, удачно или нет. */
   #triedAt = 0
   #endpoint: Endpoint
+  #apps = new Map<string, InstalledApp>()
 
   constructor(o: ControllerOptions) {
     this.#o = o
@@ -359,18 +367,84 @@ export class Controller {
     return { ok: true }
   }
 
-  async setPrefs(p: Partial<Prefs>): Promise<Reply> {
+  async setPrefs(p: Partial<Omit<Prefs, 'split'>>): Promise<Reply> {
     if (p.mode && p.mode !== this.#prefs.mode && this.#session.phase !== 'off') return { ok: false, error: 'Режим можно сменить только после отключения' }
     const reload = p.russianDirect !== undefined && p.russianDirect !== this.#prefs.russianDirect
     this.#prefs = {
       mode: p.mode === 'tun' || p.mode === 'proxy' ? p.mode : this.#prefs.mode,
       autoSwitch: typeof p.autoSwitch === 'boolean' ? p.autoSwitch : this.#prefs.autoSwitch,
       russianDirect: typeof p.russianDirect === 'boolean' ? p.russianDirect : this.#prefs.russianDirect,
+      split: this.#prefs.split,
     }
     this.#o.store.savePrefs(this.#prefs)
     this.#touch()
     if (reload && this.#session.connected) await this.#session.reload()
     return { ok: true }
+  }
+
+  // ───────────── что идёт через VPN ─────────────
+
+  /** Сайты и общее правило меняются на ходу. Программам нужно новое подключение, его предложит окно. */
+  async #setSplit(change: Partial<Split>): Promise<Reply> {
+    const old = this.#prefs.split
+    const split = { ...old, ...change }
+    this.#prefs = { ...this.#prefs, split }
+    this.#o.store.savePrefs(this.#prefs)
+    this.#touch()
+    const live = (s: Split) => JSON.stringify([s.rest, s.sites])
+    if (live(old) !== live(split) && this.#session.connected) await this.#session.reload()
+    return { ok: true }
+  }
+
+  setRest(rest: Route): Promise<Reply> {
+    return this.#setSplit({ rest })
+  }
+
+  async routeSites(text: string, route: Route | null): Promise<Reply> {
+    const words = text.split(/[\s,;]+/).filter(Boolean)
+    if (!words.length) return { ok: false, error: 'Введите адрес сайта, например site.ru' }
+    if (words.length > 500) return { ok: false, error: 'Слишком много адресов за один раз. Добавляйте не больше 500' }
+    let sites = this.#prefs.split.sites
+    try {
+      for (const address of new Set(words.map(parseAddress))) {
+        const known = sites.some((s) => s.address === address)
+        if (!route) sites = sites.filter((s) => s.address !== address)
+        else sites = known ? sites.map((s) => (s.address === address ? { address, route } : s)) : [{ address, route }, ...sites]
+      }
+    } catch (e) {
+      return { ok: false, error: e instanceof AddressError ? e.message : 'Не удалось прочитать адрес' }
+    }
+    return this.#setSplit({ sites })
+  }
+
+  async routeApp(path: string, route: Route | null): Promise<Reply> {
+    const { apps } = this.#prefs.split
+    const known = apps.find((a) => a.path === path)
+    if (!route) return this.#setSplit({ apps: apps.filter((a) => a.path !== path) })
+    if (known) return this.#setSplit({ apps: apps.map((a) => (a.path === path ? { ...a, route } : a)) })
+    const real = await resolveApp(path)
+    if (!real) return { ok: false, error: 'Это не программа. Выберите файл из папки «Программы»' }
+    if (real === this.#o.ownApp) return { ok: false, error: 'Для самого «Тоннеля» правило не нужно' }
+    const name = this.#apps.get(real)?.name ?? (await displayNames([real]))[0]!
+    // Пока узнавали название, список мог измениться.
+    const now = this.#prefs.split.apps.filter((a) => a.path !== real)
+    return this.#setSplit({ apps: [...now, { path: real, name, route }] })
+  }
+
+  /** Установленные программы и те, у которых уже есть правило, даже если их удалили. */
+  async installedApps(): Promise<InstalledApp[]> {
+    const found = await listApps(this.#o.test?.appDirs, this.#o.ownApp ?? null)
+    const extra = this.#prefs.split.apps.filter((a) => !found.some((f) => f.path === a.path))
+    const list = await Promise.all([...found, ...extra].map(async ({ path, name }): Promise<InstalledApp> => ({ path, name, icon: this.#apps.get(path)?.icon ?? (await this.#o.icon?.(path).catch(() => null)) ?? null })))
+    this.#apps = new Map(list.map((a) => [a.path, a]))
+    return list
+  }
+
+  async reconnect(): Promise<Reply> {
+    if (!this.#session.connected) return { ok: true }
+    const id = this.#session.view().server?.id ?? null
+    await this.#session.disconnect()
+    return this.connect(id && this.#entries.has(id) ? id : null)
   }
 
   // ───────────── подбор ─────────────
@@ -576,6 +650,7 @@ export class Controller {
     return [
       `Тоннель ${s.version}, ${process.platform} ${os.release()} ${process.arch}`,
       `Режим: ${s.prefs.mode}, автопереключение: ${s.prefs.autoSwitch}, российские сайты напрямую: ${s.prefs.russianDirect}`,
+      `Остальное: ${s.prefs.split.rest}, правил для сайтов: ${s.prefs.split.sites.length}, для программ: ${s.prefs.split.apps.length}${c.appsOutdated ? ', ждут переподключения' : ''}`,
       `Состояние: ${c.phase}${c.error ? `, ошибка: ${c.error.text}` : ''}`,
       `Серверов: ${s.servers.length}, отвечают: ${s.servers.filter((x) => x.quality?.ok).length}, пропущено: ${s.source?.skipped ?? 0}`,
       `Провайдер сообщил: остаток ${s.source?.plan?.used != null ? 'да' : 'нет'}, срок ${s.source?.plan?.expire != null ? 'да' : 'нет'}, обновление трафика ${s.source?.plan?.refill != null ? 'да' : 'нет'}`,
