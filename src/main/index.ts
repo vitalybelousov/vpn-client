@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, protocol, safeStorage, session, shell, Tray, type IpcMainInvokeEvent } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, protocol, safeStorage, screen, session, shell, Tray, type IpcMainInvokeEvent } from 'electron'
 import { spawn } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import originalFs from 'original-fs'
@@ -13,6 +13,7 @@ import { trustedRoots } from './import/download.ts'
 import { Guard } from './mac/guard.ts'
 import { Hold } from './mac/hold.ts'
 import { keychainCipher } from './mac/keychain.ts'
+import { popupBounds, POPUP_WIDTH } from './popup.ts'
 import { Store, type Cipher } from './store.ts'
 import { UpdateError } from './update/format.ts'
 import { relaunchScript } from './update/install.ts'
@@ -59,6 +60,10 @@ const builtin: Cipher = {
 function main() {
   let win: BrowserWindow | null = null
   let tray: Tray | null = null
+  let trayMenu: Menu | null = null
+  let popup: BrowserWindow | null = null
+  let popupHeight = 420
+  let popupHiddenAt = 0
   let controller!: Controller
   let state: AppState | null = null
   let quitting = false
@@ -147,11 +152,11 @@ function main() {
       ...(test ? { test } : {}),
       onState: (s) => {
         state = s
-        if (win && !win.isDestroyed()) win.webContents.send(CHANNEL('push'), s)
+        for (const w of [win, popup]) if (w && !w.isDestroyed()) w.webContents.send(CHANNEL('push'), s)
         paintTray()
       },
       notify: (text) => {
-        if (win?.isFocused() || !Notification.isSupported()) return
+        if (win?.isFocused() || popup?.isVisible() || !Notification.isSupported()) return
         const n = new Notification({ title: 'Тоннель', body: text, silent: true })
         n.on('click', show)
         n.show()
@@ -164,7 +169,11 @@ function main() {
     buildMenu(quit)
     tray = new Tray(icon(false))
     tray.setToolTip('Тоннель')
+    if (mac) listenTray(tray)
+    // На стенде значка в строке меню нет, вместо щелчка по нему сигнал.
+    if (testMode) process.on('SIGUSR2', togglePopup)
     win = createWindow()
+    popup = createPopup()
     await controller.start()
     updater.start()
     remote = new Remote({
@@ -273,7 +282,7 @@ function main() {
     painted = key
     tray.setImage(icon(c.phase === 'on'))
     tray.setToolTip(`Тоннель. ${title}`)
-    tray.setContextMenu(Menu.buildFromTemplate([
+    trayMenu = Menu.buildFromTemplate([
       { label: title, enabled: false },
       on ? { label: 'Отключить', enabled: c.phase !== 'stopping', click: () => void sure('Отключить').then((yes) => (yes ? void controller.disconnect() : undefined)) } : { label: held ? 'Подключить снова' : 'Подключить лучший', enabled: state.servers.length > 0, click: () => void controller.connect(null) },
       ...(held ? [{ label: 'Снять защиту…', click: () => void sure('Снять защиту').then((yes) => (yes ? void controller.release() : undefined)) }] : []),
@@ -281,7 +290,92 @@ function main() {
       { type: 'separator' },
       { label: 'Открыть окно', click: show },
       { label: 'Завершить Тоннель', click: () => void quit() },
-    ]))
+    ])
+    // На Mac меню открывает правый щелчок: заданное значку, оно перехватило бы и левый.
+    if (!mac) tray.setContextMenu(trayMenu)
+  }
+
+  // ───────────── окошко под значком ─────────────
+
+  function listenTray(t: Tray) {
+    t.setIgnoreDoubleClickEvents(true)
+    const menu = () => {
+      hidePopup()
+      if (trayMenu) t.popUpContextMenu(trayMenu)
+    }
+    // Нажатие на значок уводит фокус, и открытое окошко закрывается раньше, чем придёт щелчок. Иначе он открыл бы его снова.
+    let wasOpen = false
+    t.on('mouse-down', () => (wasOpen = !!popup?.isVisible() || Date.now() - popupHiddenAt < 200))
+    t.on('click', (e) => {
+      if (e.ctrlKey) return menu()
+      if (wasOpen) hidePopup()
+      else showPopup()
+      wasOpen = false
+    })
+    t.on('right-click', menu)
+  }
+
+  function hidePopup() {
+    if (!popup?.isVisible()) return
+    popupHiddenAt = Date.now()
+    popup.hide()
+    popup.webContents.send(CHANNEL('popup'), false)
+  }
+
+  function placePopup() {
+    if (!popup || !tray) return
+    const icon = tray.getBounds()
+    popup.setBounds(popupBounds(icon, screen.getDisplayMatching(icon).workArea, popupHeight))
+  }
+
+  function showPopup() {
+    popup ??= createPopup()
+    placePopup()
+    popup.show()
+    popup.webContents.send(CHANNEL('popup'), true)
+  }
+
+  function togglePopup() {
+    if (popup?.isVisible()) hidePopup()
+    else showPopup()
+  }
+
+  function createPopup() {
+    const w = new BrowserWindow({
+      width: POPUP_WIDTH,
+      height: popupHeight,
+      show: false,
+      frame: false,
+      resizable: false,
+      movable: false,
+      minimizable: false,
+      maximizable: false,
+      fullscreenable: false,
+      skipTaskbar: true,
+      alwaysOnTop: true,
+      title: 'Тоннель',
+      // Панель не поднимает за собой большое окно и видна поверх программ на весь экран.
+      ...(mac ? { type: 'panel' } : {}),
+      backgroundColor: background(),
+      webPreferences: webPreferences(),
+    })
+    if (mac) w.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true })
+    lockDown(w)
+    w.on('blur', hidePopup)
+    // ⌘W закрывает окошко, но оно ещё понадобится.
+    w.on('close', (e) => {
+      if (quitting) return
+      e.preventDefault()
+      hidePopup()
+    })
+    w.webContents.on('render-process-gone', () => w.destroy())
+    w.on('closed', () => (popup = null))
+    // Окошко живёт всё время работы приложения, а тему могут сменить.
+    const repaint = () => w.setBackgroundColor(background())
+    nativeTheme.on('updated', repaint)
+    w.on('closed', () => nativeTheme.off('updated', repaint))
+    void w.loadURL('app://ui/popup.html')
+    return w
   }
 
   // ───────────── окно ─────────────
@@ -312,6 +406,18 @@ function main() {
     ses.webRequest.onBeforeRequest((d, cb) => cb({ cancel: !/^(app|devtools|data|blob):/.test(d.url) }))
   }
 
+  const background = () => (nativeTheme.shouldUseDarkColors ? '#171a20' : '#ffffff')
+  const webPreferences = () => ({
+    preload: path.join(import.meta.dirname, '..', 'preload', 'index.cjs'),
+    partition: 'ui', contextIsolation: true, sandbox: true, nodeIntegration: false, webSecurity: true, spellcheck: false, devTools: !app.isPackaged || testMode,
+  })
+  /** Страница остаётся своей: ни новых окон, ни переходов. */
+  function lockDown(w: BrowserWindow) {
+    w.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    w.webContents.on('will-navigate', (e) => e.preventDefault())
+    w.webContents.on('will-attach-webview', (e) => e.preventDefault())
+  }
+
   function createWindow() {
     const w = new BrowserWindow({
       width: 960,
@@ -321,15 +427,10 @@ function main() {
       show: false,
       title: 'Тоннель',
       titleBarStyle: mac ? 'hiddenInset' : 'default',
-      backgroundColor: nativeTheme.shouldUseDarkColors ? '#171a20' : '#ffffff',
-      webPreferences: {
-        preload: path.join(import.meta.dirname, '..', 'preload', 'index.cjs'),
-        partition: 'ui', contextIsolation: true, sandbox: true, nodeIntegration: false, webSecurity: true, spellcheck: false, devTools: !app.isPackaged || testMode,
-      },
+      backgroundColor: background(),
+      webPreferences: webPreferences(),
     })
-    w.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
-    w.webContents.on('will-navigate', (e) => e.preventDefault())
-    w.webContents.on('will-attach-webview', (e) => e.preventDefault())
+    lockDown(w)
     w.webContents.on('context-menu', (_e, p) => {
       if (!p.isEditable && !p.selectionText) return
       Menu.buildFromTemplate([
@@ -375,6 +476,16 @@ function main() {
       chooseUpdate,
       checkUpdate,
       dismissUpdate: () => (updater!.dismissError(), { ok: true }),
+      openWindow: () => (hidePopup(), show(), { ok: true }),
+      closePopup: () => (hidePopup(), { ok: true }),
+      resizePopup: (h) => {
+        if (typeof h === 'number' && h > 0 && h < 2000 && h !== popupHeight) {
+          popupHeight = Math.ceil(h)
+          placePopup()
+        }
+        return { ok: true }
+      },
+      quit: () => (hidePopup(), void quit(), { ok: true }),
       copyReport: async (): Promise<Reply> => (await clipboard.writeText(controller.report()), { ok: true }),
     }
     for (const m of METHODS) {

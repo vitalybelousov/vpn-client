@@ -52,7 +52,7 @@ export async function launch(test: Record<string, unknown>, command: string, arg
   }
   let page: Page | undefined
   for (const end = Date.now() + 30_000; !page; ) {
-    page = browser.contexts().flatMap((c) => c.pages()).find((p) => p.url().startsWith('app://ui/'))
+    page = browser.contexts().flatMap((c) => c.pages()).find((p) => p.url().startsWith('app://ui/index.html'))
     if (Date.now() > end) throw new Error(`Окно не найдено\n${out}`)
     if (!page) await new Promise((r) => setTimeout(r, 200))
   }
