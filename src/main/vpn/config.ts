@@ -15,10 +15,11 @@ export const STATS_ID = 'stats'
 
 /**
  * Полосы между двумя ядрами. Какая программа открыла соединение, видно только первому ядру, оно с правами администратора.
- * Второму оно говорит об этом выбором ключа: rest — программа без своего правила.
+ * Второму оно говорит об этом выбором ключа: rest — программа без своего правила,
+ * guard — программа, которую нельзя выпускать без VPN, даже если для сайта есть правило «без VPN».
  */
-export type Lane = 'rest' | Route
-export const LANES: Lane[] = ['rest', 'vpn', 'direct']
+export type Lane = 'rest' | Route | 'guard'
+export const LANES: Lane[] = ['rest', 'vpn', 'direct', 'guard']
 
 export interface LocalPorts {
   /** Вход для системного прокси. Без пароля: macOS не умеет хранить его для системных настроек. */
@@ -125,7 +126,8 @@ export function buildTunnelConfig(entries: CoreEntry[], p: TunnelPlan): Obj {
     }
     rules.push({ ...from, ...only, network: 'tcp,udp', outboundTag: active })
   }
-  // Адрес важнее программы, программа важнее общего правила.
+  // Защищённая программа важнее всего. Дальше адрес важнее программы, программа важнее общего правила.
+  if (tun) send('vpn', { user: ['guard'] })
   for (const g of groups) send(g.route, { [g.kind]: g.match })
   if (tun) for (const lane of ['vpn', 'direct'] as const) send(lane, { user: [lane] })
   send(p.rest, {})
@@ -170,19 +172,66 @@ export function buildTunnelConfig(entries: CoreEntry[], p: TunnelPlan): Obj {
 }
 
 /** Как узнать программы, у которых есть своё правило: папка, если на конце косая черта, иначе имя процесса. */
-export type ProcessRules = Record<Route, string[]>
+export interface ProcessRules extends Record<Route, string[]> {
+  /** Те, кого нельзя выпускать без VPN. */
+  guard: string[]
+  /** Кого закрыть вместе с ними, когда VPN прервался: общий процесс macOS, который показывает сайты внутри программ. */
+  shared: string[]
+}
+
+export const NO_PROCESSES: ProcessRules = { vpn: [], direct: [], guard: [], shared: [] }
+
+/**
+ * Запасные маршруты в никуда. Пока туннель работает, его маршруты точнее. Стоит ему упасть, трафик попадает сюда, а не мимо VPN.
+ * Адрес 0.0.0.0 не занят намеренно: по нему macOS ищет обычную сетевую карту.
+ */
+const spread = (v6: boolean) => Array.from({ length: 8 }, (_, i) => ({ at: 1 << i, bits: 8 - i, v6 }))
+const cidr = (at: number, bits: number, v6: boolean) => (v6 ? `${at ? (at << 8).toString(16) : ''}::/${bits}` : `${at}.0.0.0/${bits}`)
+export const barrierRoutes = (v6: boolean) => spread(v6).map((r) => cidr(r.at, r.bits, v6))
+/** Те же адреса, но каждый кусок разрезан пополам: такие маршруты macOS предпочтёт запасным. */
+const overBarrier = (v6: boolean) => spread(v6).flatMap((r) => (r.bits === 8 && !v6 ? [`${r.at}.0.0.0/9`, `${r.at}.128.0.0/9`] : [cidr(r.at, r.bits + 1, v6), r.bits === 8 ? '180::/9' : cidr(r.at + (1 << (7 - r.bits)), r.bits + 1, v6)]))
+
+const tunInbound = (name: string, ipv6: boolean, guard: boolean): Obj => ({
+  tag: 'tun', protocol: 'tun',
+  settings: {
+    name, mtu: 1500, gateway: [`${TUN_GATEWAY}/30`], autoOutboundsInterface: 'auto',
+    autoSystemRoutingTable: guard ? [...overBarrier(false), ...(ipv6 ? overBarrier(true) : [])] : ipv6 ? ['0.0.0.0/0', '::/0'] : ['0.0.0.0/0'],
+  },
+})
+/** Любая программа, которую удалось узнать: путь к ней всегда начинается с косой черты. */
+const KNOWN = ['/']
 
 /** Конфигурация части с правами администратора. Ключей VPN в ней нет: только туннель, выбранные программы и локальный вход. */
-export function buildTunConfig(name: string, link: NonNullable<LocalPorts['link']>, ipv6: boolean, apps: ProcessRules = { vpn: [], direct: [] }): Obj {
-  const rules = (['vpn', 'direct'] as const).filter((r) => apps[r].length).map((r) => ({ type: 'field', inboundTag: ['tun'], process: apps[r], outboundTag: r }))
+export function buildTunConfig(name: string, link: NonNullable<LocalPorts['link']>, ipv6: boolean, apps: ProcessRules = NO_PROCESSES): Obj {
+  const guard = apps.guard.length > 0
+  const lanes: Record<string, string[]> = { guard: apps.guard, vpn: [...apps.vpn, ...apps.shared], direct: apps.direct, rest: guard ? KNOWN : [] }
+  const rules = Object.entries(lanes).filter(([, list]) => list.length).map(([lane, list]) => ({ type: 'field', inboundTag: ['tun'], process: list, outboundTag: lane }))
+  // Первый выход берётся для трафика без правила. Прямого выхода здесь нет: дорогу выбирает второе ядро.
+  // Если есть кого защищать, неузнанная программа тоже считается защищённой.
+  const order = guard ? [...LANES].reverse() : LANES
   return {
     log: { loglevel: 'warning', access: 'none' },
-    inbounds: [{
-      tag: 'tun', protocol: 'tun',
-      settings: { name, mtu: 1500, gateway: [`${TUN_GATEWAY}/30`], autoSystemRoutingTable: ipv6 ? ['0.0.0.0/0', '::/0'] : ['0.0.0.0/0'], autoOutboundsInterface: 'auto' },
-    }],
-    // Первый выход берётся для трафика без правила. Прямого выхода здесь нет: дорогу выбирает второе ядро.
-    outbounds: LANES.map((lane) => ({ tag: lane, protocol: 'vless', settings: { address: '127.0.0.1', port: link.port, id: link.ids[lane], encryption: 'none' } })),
+    inbounds: [tunInbound(name, ipv6, guard)],
+    outbounds: order.map((lane) => ({ tag: lane, protocol: 'vless', settings: { address: '127.0.0.1', port: link.port, id: link.ids[lane], encryption: 'none' } })),
     ...(rules.length ? { routing: { domainStrategy: 'AsIs', rules } } : {}),
+  }
+}
+
+/**
+ * Защита после сбоя: приложения и VPN уже нет, ядро с правами администратора осталось одно.
+ * Защищённые программы закрыты, остальные идут напрямую. Кого узнать не удалось, тот тоже закрыт.
+ */
+export function buildHoldConfig(name: string, ipv6: boolean, apps: ProcessRules): Obj {
+  return {
+    log: { loglevel: 'warning', access: 'none' },
+    inbounds: [tunInbound(name, ipv6, true)],
+    outbounds: [{ tag: 'block', protocol: 'blackhole' }, { tag: 'direct', ...directOutbound(null) }],
+    routing: {
+      domainStrategy: 'AsIs',
+      rules: [
+        { type: 'field', inboundTag: ['tun'], process: [...apps.guard, ...apps.shared], outboundTag: 'block' },
+        { type: 'field', inboundTag: ['tun'], process: KNOWN, outboundTag: 'direct' },
+      ],
+    },
   }
 }

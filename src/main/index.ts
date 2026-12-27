@@ -4,13 +4,14 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSyn
 import originalFs from 'original-fs'
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
-import type { Route } from '../shared/split.ts'
+import { nameList, type AppChoice, type Route } from '../shared/split.ts'
 import { CHANNEL, METHODS, type AppState, type Reply } from '../shared/vpn.ts'
 import { Controller, type ControllerOptions } from './controller.ts'
 import { cleanupLeftovers, CORE_NAME } from './core/runtimeDir.ts'
 import { DeviceRegistry } from './import/device.ts'
 import { trustedRoots } from './import/download.ts'
 import { Guard } from './mac/guard.ts'
+import { Hold } from './mac/hold.ts'
 import { keychainCipher } from './mac/keychain.ts'
 import { Store, type Cipher } from './store.ts'
 import { UpdateError } from './update/format.ts'
@@ -61,6 +62,8 @@ function main() {
   let controller!: Controller
   let state: AppState | null = null
   let quitting = false
+  /** Приложение закрывается, чтобы обновиться и подключиться снова: защиту программ снимать нельзя. */
+  let updating = false
   let updater: Updater | null = null
   let remote: Remote | null = null
   /** Файл обновления открыли раньше, чем приложение успело запуститься. */
@@ -90,7 +93,7 @@ function main() {
     e.preventDefault()
     quitting = true
     const limit = new Promise((r) => setTimeout(r, 12_000))
-    void Promise.race([controller?.shutdown().catch(() => {}) ?? Promise.resolve(), limit]).finally(() => {
+    void Promise.race([controller?.shutdown(updating).catch(() => {}) ?? Promise.resolve(), limit]).finally(() => {
       updater?.stop()
       remote?.stop()
       controller?.killSync()
@@ -139,6 +142,7 @@ function main() {
       testMode,
       store: new Store(userData, await keychainCipher(test ? { available: () => false, encrypt: () => Buffer.alloc(0), decrypt: () => '' } : builtin)),
       guard: new Guard(userData),
+      hold: new Hold(userData),
       device: new DeviceRegistry(device, process.getSystemVersion()),
       ...(test ? { test } : {}),
       onState: (s) => {
@@ -157,7 +161,7 @@ function main() {
     serveInterface()
     registerIpc()
     powerMonitor.on('resume', () => controller.wake())
-    buildMenu()
+    buildMenu(quit)
     tray = new Tray(icon(false))
     tray.setToolTip('Тоннель')
     win = createWindow()
@@ -189,6 +193,7 @@ function main() {
     const userData = app.getPath('userData')
     writeFileSync(path.join(userData, 'update.json'), JSON.stringify({ from: __APP_VERSION__, to: done.version, resume: controller.session.connected, at: Date.now() }))
     spawn('/bin/sh', ['-c', relaunchScript(done, process.pid, path.join(userData, 'started'))], { detached: true, stdio: 'ignore', cwd: '/' }).unref()
+    updating = true
     app.quit()
     return { ok: true }
   }
@@ -243,12 +248,25 @@ function main() {
     return img
   }
 
+  /** VPN отключают из строки меню, где предупредить негде. Если есть защищённые программы, сначала спрашиваем. */
+  async function sure(button: string): Promise<boolean> {
+    const g = controller?.state().connection.guard
+    if (!g) return true
+    const r = await dialog.showMessageBox({ type: 'warning', message: `${nameList(g.apps)}: защита снимется`, detail: 'Эти программы смогут выйти в интернет без VPN, и сайты увидят ваш настоящий адрес.', buttons: [button, 'Отмена'], defaultId: 1, cancelId: 1 })
+    return r.response === 0
+  }
+  /** Выход из приложения отключает VPN. Защиту, которая уже осталась одна, он не трогает, поэтому и спрашивать не о чем. */
+  const quit = async () => {
+    if (state?.connection.guard?.state === 'held' || (await sure('Завершить'))) app.quit()
+  }
+
   let painted = ''
   function paintTray() {
     if (!tray || !state) return
     const c = state.connection
     const on = c.phase !== 'off'
-    const title = c.phase === 'on' ? `Подключено: ${c.server?.name ?? ''}` : c.phase === 'off' ? 'VPN выключен' : c.phase === 'offline' ? 'Нет интернета' : c.phase === 'lost' ? 'Сервер не отвечает' : c.phase === 'stopping' ? 'Отключаюсь…' : 'Подключаюсь…'
+    const held = c.phase === 'off' && c.guard?.state === 'held'
+    const title = held ? 'VPN прервался, защита включена' : c.phase === 'on' ? `Подключено: ${c.server?.name ?? ''}` : c.phase === 'off' ? 'VPN выключен' : c.phase === 'offline' ? 'Нет интернета' : c.phase === 'lost' ? 'Сервер не отвечает' : c.phase === 'stopping' ? 'Отключаюсь…' : 'Подключаюсь…'
     const best = state.servers.filter((s) => s.place !== null).slice(0, 5)
     const key = JSON.stringify([title, best.map((s) => s.id), state.servers.length > 0])
     if (key === painted) return
@@ -257,11 +275,12 @@ function main() {
     tray.setToolTip(`Тоннель. ${title}`)
     tray.setContextMenu(Menu.buildFromTemplate([
       { label: title, enabled: false },
-      on ? { label: 'Отключить', enabled: c.phase !== 'stopping', click: () => void controller.disconnect() } : { label: 'Подключить лучший', enabled: state.servers.length > 0, click: () => void controller.connect(null) },
+      on ? { label: 'Отключить', enabled: c.phase !== 'stopping', click: () => void sure('Отключить').then((yes) => (yes ? void controller.disconnect() : undefined)) } : { label: held ? 'Подключить снова' : 'Подключить лучший', enabled: state.servers.length > 0, click: () => void controller.connect(null) },
+      ...(held ? [{ label: 'Снять защиту…', click: () => void sure('Снять защиту').then((yes) => (yes ? void controller.release() : undefined)) }] : []),
       ...(best.length ? [{ type: 'separator' as const }, ...best.map((s) => ({ label: s.name, type: 'checkbox' as const, checked: s.id === c.server?.id, click: () => void controller.connect(s.id) }))] : []),
       { type: 'separator' },
       { label: 'Открыть окно', click: show },
-      { label: 'Завершить Тоннель', click: () => app.quit() },
+      { label: 'Завершить Тоннель', click: () => void quit() },
     ]))
   }
 
@@ -326,6 +345,7 @@ function main() {
   function registerIpc() {
     const text = (v: unknown) => (typeof v === 'string' ? v : '')
     const route = (v: unknown): Route | null => (v === 'vpn' || v === 'direct' ? v : null)
+    const choice = (v: unknown): AppChoice | null => (v === 'guard' ? v : route(v))
     const id = (v: unknown) => (typeof v === 'string' && /^n\d{1,9}$/.test(v) ? v : null)
     const actions: Record<(typeof METHODS)[number], (...a: unknown[]) => unknown> = {
       state: () => controller.state(),
@@ -346,10 +366,11 @@ function main() {
       setPrefs: (p) => controller.setPrefs(p && typeof p === 'object' ? (p as Record<string, never>) : {}),
       setRest: (r) => controller.setRest(route(r) ?? 'vpn'),
       routeSites: (t, r) => controller.routeSites(text(t).slice(0, 100_000), route(r)),
-      routeApp: (p, r) => controller.routeApp(text(p), route(r)),
+      routeApp: (p, r) => controller.routeApp(text(p), choice(r)),
       installedApps: () => controller.installedApps(),
       chooseApp: (r) => chooseApp(route(r) ?? 'direct'),
       reconnect: () => controller.reconnect(),
+      release: () => controller.release(),
       installUpdate,
       chooseUpdate,
       checkUpdate,
@@ -366,10 +387,10 @@ function main() {
   }
 }
 
-function buildMenu() {
+function buildMenu(quit: () => void) {
   if (!mac) return Menu.setApplicationMenu(null)
   Menu.setApplicationMenu(Menu.buildFromTemplate([
-    { label: 'Тоннель', submenu: [{ role: 'about', label: 'О программе' }, { type: 'separator' }, { role: 'hide', label: 'Скрыть Тоннель' }, { role: 'hideOthers', label: 'Скрыть остальные' }, { type: 'separator' }, { role: 'quit', label: 'Завершить Тоннель' }] },
+    { label: 'Тоннель', submenu: [{ role: 'about', label: 'О программе' }, { type: 'separator' }, { role: 'hide', label: 'Скрыть Тоннель' }, { role: 'hideOthers', label: 'Скрыть остальные' }, { type: 'separator' }, { label: 'Завершить Тоннель', accelerator: 'Command+Q', click: quit }] },
     { label: 'Правка', submenu: [{ role: 'undo', label: 'Отменить' }, { role: 'redo', label: 'Повторить' }, { type: 'separator' }, { role: 'cut', label: 'Вырезать' }, { role: 'copy', label: 'Копировать' }, { role: 'paste', label: 'Вставить' }, { role: 'selectAll', label: 'Выбрать всё' }] },
     { label: 'Окно', role: 'windowMenu', submenu: [{ role: 'minimize', label: 'Свернуть' }, { role: 'close', label: 'Закрыть' }] },
   ]))

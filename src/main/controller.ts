@@ -2,7 +2,7 @@ import os from 'node:os'
 import { computeMetrics, exclusionReason, screeningVerdict } from '../shared/metrics.ts'
 import { DEFAULT_SETTINGS, type Settings } from '../shared/types.ts'
 import { planWarnings, type PlanView } from '../shared/plan.ts'
-import type { InstalledApp, Route, Split } from '../shared/split.ts'
+import { guarded, type AppChoice, type InstalledApp, type Route, type Split } from '../shared/split.ts'
 import type { AppState, Reply, SearchView, ServerView, UpdateView } from '../shared/vpn.ts'
 import { buildCoreConfig, CoreProcess, CoreStartError, findRejectedRoutes } from './core/coreProcess.ts'
 import { Runner, type NodeState } from './engine/runner.ts'
@@ -13,6 +13,7 @@ import { HAPP_MESSAGE, ImportError, parseSource, unwrapHappLink, type ImportedNo
 import { parsePlan, type Plan, type PlanMeta } from './import/plan.ts'
 import { displayNames, listApps, resolveApp } from './mac/apps.ts'
 import type { Guard } from './mac/guard.ts'
+import type { Hold } from './mac/hold.ts'
 import { servicesWithTunnelDns } from './mac/network.ts'
 import { q, run } from './mac/shell.ts'
 import { runAsAdmin } from './mac/tun.ts'
@@ -32,6 +33,7 @@ export interface ControllerOptions {
   testMode: boolean
   store: Store
   guard: Guard
+  hold: Hold
   device: DeviceRegistry
   /** Значок программы для списка. */
   icon?(path: string): Promise<string | null>
@@ -89,6 +91,7 @@ export class Controller {
       coreBinary: o.coreBinary,
       coreSha256: o.coreSha256,
       guard: o.guard,
+      hold: o.hold,
       candidates: () => this.#ordered().map((e): Candidate => ({ id: e.id, name: e.name, outbound: e.outbound })),
       settings: () => this.#prefs,
       endpoint: this.#endpoint,
@@ -160,6 +163,11 @@ export class Controller {
   }
 
   async #repair() {
+    await this.#session.checkHold()
+    if (this.#session.held) {
+      // После сбоя на страже осталась часть с правами администратора, и DNS вернёт она. Пароль для этого не нужен.
+      for (let i = 0; i < 20 && (await servicesWithTunnelDns().catch(() => [])).length; i++) await new Promise((r) => setTimeout(r, 250))
+    } else this.#o.hold.clear()
     if (this.#o.guard.dirty) await this.#o.guard.disarm()
     try {
       const left = await servicesWithTunnelDns()
@@ -300,6 +308,8 @@ export class Controller {
   async forget(): Promise<Reply> {
     await this.stopSearch()
     await this.disconnect()
+    const free = await this.release()
+    if (!free.ok) return free
     this.#entries.clear()
     this.#secrets = null
     this.#searchNote = null
@@ -369,6 +379,7 @@ export class Controller {
 
   async setPrefs(p: Partial<Omit<Prefs, 'split'>>): Promise<Reply> {
     if (p.mode && p.mode !== this.#prefs.mode && this.#session.phase !== 'off') return { ok: false, error: 'Режим можно сменить только после отключения' }
+    if (p.mode && p.mode !== this.#prefs.mode && this.#session.held) return { ok: false, error: 'Сначала подключитесь снова или снимите защиту' }
     const reload = p.russianDirect !== undefined && p.russianDirect !== this.#prefs.russianDirect
     this.#prefs = {
       mode: p.mode === 'tun' || p.mode === 'proxy' ? p.mode : this.#prefs.mode,
@@ -417,18 +428,19 @@ export class Controller {
     return this.#setSplit({ sites })
   }
 
-  async routeApp(path: string, route: Route | null): Promise<Reply> {
+  async routeApp(path: string, choice: AppChoice | null): Promise<Reply> {
+    const route = choice && { route: choice === 'guard' ? ('vpn' as const) : choice, ...(choice === 'guard' ? { guard: true as const } : {}) }
     const { apps } = this.#prefs.split
     const known = apps.find((a) => a.path === path)
     if (!route) return this.#setSplit({ apps: apps.filter((a) => a.path !== path) })
-    if (known) return this.#setSplit({ apps: apps.map((a) => (a.path === path ? { ...a, route } : a)) })
+    if (known) return this.#setSplit({ apps: apps.map((a) => (a.path === path ? { path, name: a.name, ...route } : a)) })
     const real = await resolveApp(path)
     if (!real) return { ok: false, error: 'Это не программа. Выберите файл из папки «Программы»' }
     if (real === this.#o.ownApp) return { ok: false, error: 'Для самого «Тоннеля» правило не нужно' }
     const name = this.#apps.get(real)?.name ?? (await displayNames([real]))[0]!
     // Пока узнавали название, список мог измениться.
     const now = this.#prefs.split.apps.filter((a) => a.path !== real)
-    return this.#setSplit({ apps: [...now, { path: real, name, route }] })
+    return this.#setSplit({ apps: [...now, { path: real, name, ...route }] })
   }
 
   /** Установленные программы и те, у которых уже есть правило, даже если их удалили. */
@@ -443,8 +455,13 @@ export class Controller {
   async reconnect(): Promise<Reply> {
     if (!this.#session.connected) return { ok: true }
     const id = this.#session.view().server?.id ?? null
-    await this.#session.disconnect()
+    await this.#session.disconnect(true)
     return this.connect(id && this.#entries.has(id) ? id : null)
+  }
+
+  /** Снимает защиту, которая осталась после сбоя. */
+  async release(): Promise<Reply> {
+    return (await this.#session.release()) ? { ok: true } : { ok: false, error: 'Снять защиту не удалось. Повторите или перезагрузите Mac: после перезагрузки её не будет' }
   }
 
   // ───────────── подбор ─────────────
@@ -560,10 +577,11 @@ export class Controller {
     void this.#session.wake()
   }
 
-  async shutdown() {
+  /** keepGuard — приложение сейчас запустится снова, например после обновления, и защиту снимать нельзя. */
+  async shutdown(keepGuard = false) {
     this.#cancelSearch = true
     this.#runner?.stop()
-    await Promise.all([this.#session.disconnect(), this.#search?.done.catch(() => {})])
+    await Promise.all([this.#session.disconnect(keepGuard), this.#search?.done.catch(() => {})])
     await this.#search?.core.stop()
     if (this.#timer) clearTimeout(this.#timer)
     if (this.#clock) clearInterval(this.#clock)
@@ -651,6 +669,7 @@ export class Controller {
       `Тоннель ${s.version}, ${process.platform} ${os.release()} ${process.arch}`,
       `Режим: ${s.prefs.mode}, автопереключение: ${s.prefs.autoSwitch}, российские сайты напрямую: ${s.prefs.russianDirect}`,
       `Остальное: ${s.prefs.split.rest}, правил для сайтов: ${s.prefs.split.sites.length}, для программ: ${s.prefs.split.apps.length}${c.appsOutdated ? ', ждут переподключения' : ''}`,
+      `Защищено программ: ${guarded(s.prefs.split).length}, защита: ${c.guard ? `${c.guard.state}${c.guard.all ? ', закрыто всё' : ''}` : 'нет'}`,
       `Состояние: ${c.phase}${c.error ? `, ошибка: ${c.error.text}` : ''}`,
       `Серверов: ${s.servers.length}, отвечают: ${s.servers.filter((x) => x.quality?.ok).length}, пропущено: ${s.source?.skipped ?? 0}`,
       `Провайдер сообщил: остаток ${s.source?.plan?.used != null ? 'да' : 'нет'}, срок ${s.source?.plan?.expire != null ? 'да' : 'нет'}, обновление трафика ${s.source?.plan?.refill != null ? 'да' : 'нет'}`,

@@ -1,4 +1,4 @@
-import { readdir, realpath, stat } from 'node:fs/promises'
+import { open, readdir, realpath, stat } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import type { AppRule } from '../../shared/split.ts'
@@ -61,7 +61,43 @@ export async function listApps(dirs = APP_DIRS, own: string | null = null): Prom
 export function processesOf(app: Pick<AppRule, 'path'>, home = os.homedir()): string[] {
   const own = `${app.path}/`
   const name = fileName(app.path)
-  if (name === 'Safari') return [own, 'com.apple.WebKit.Networking']
+  if (name === 'Safari') return [own, WEBKIT]
   if (name === 'Steam') return [own, `${home}/Library/Application Support/Steam/`]
   return [own]
+}
+
+/** Общий процесс macOS, который открывает сайты внутри Safari и многих других программ. */
+export const WEBKIT = 'com.apple.WebKit.Networking'
+
+/** Список библиотек стоит в начале исполняемого файла, а если файл сразу для двух процессоров, то в начале каждой половины. */
+async function linksWebKit(file: string): Promise<boolean> {
+  const f = await open(file, 'r').catch(() => null)
+  if (!f) return false
+  try {
+    const read = async (at: number, size: number) => {
+      const b = Buffer.alloc(size)
+      return b.subarray(0, (await f.read(b, 0, size, at)).bytesRead)
+    }
+    const head = await read(0, 4096)
+    const parts = head.length >= 8 && head.readUInt32BE(0) === 0xcafebabe ? Array.from({ length: Math.min(head.readUInt32BE(4), 4) }, (_, i) => head.readUInt32BE(8 + i * 20 + 8)) : [0]
+    for (const at of parts) if ((await read(at, 64 * 1024)).includes('/WebKit.framework/')) return true
+    return false
+  } catch {
+    return false
+  } finally {
+    await f.close()
+  }
+}
+
+/**
+ * Показывает ли программа сайты средствами macOS. Тогда её соединения открывает общий процесс, и закрывать нужно и его.
+ * Программам на Electron он не нужен: у них своя сетевая часть внутри.
+ */
+export async function usesWebKit(app: string): Promise<boolean> {
+  const inside = path.join(app, 'Contents')
+  const files = (await readdir(path.join(inside, 'MacOS')).catch(() => [])).map((f) => path.join(inside, 'MacOS', f))
+  const frameworks = (await readdir(path.join(inside, 'Frameworks')).catch(() => [])).filter((f) => f.endsWith('.framework') && f !== 'Electron Framework.framework')
+  files.push(...frameworks.map((f) => path.join(inside, 'Frameworks', f, path.basename(f, '.framework'))))
+  for (const f of files) if (await linksWebKit(f)) return true
+  return false
 }

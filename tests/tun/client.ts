@@ -11,6 +11,7 @@ import path from 'node:path'
 import { Controller } from '../../src/main/controller.ts'
 import { DeviceRegistry } from '../../src/main/import/device.ts'
 import { Guard } from '../../src/main/mac/guard.ts'
+import { barrierUp, Hold } from '../../src/main/mac/hold.ts'
 import { keychainCipher } from '../../src/main/mac/keychain.ts'
 import { Store } from '../../src/main/store.ts'
 import type { AppState, VpnMode } from '../../src/shared/vpn.ts'
@@ -52,7 +53,7 @@ export async function app(dir = mkdtempSync(path.join(os.tmpdir(), 'тест к�
   const notes: string[] = []
   const guard = new Guard(dir)
   const c = new Controller({
-    coreBinary: CORE, coreSha256, version: 'тест', testMode: true, store: new Store(dir, cipher), guard, device: new DeviceRegistry(path.join(dir, 'device.json')),
+    coreBinary: CORE, coreSha256, version: 'тест', testMode: true, store: new Store(dir, cipher), guard, hold: new Hold(dir), device: new DeviceRegistry(path.join(dir, 'device.json')),
     test: { ca: [info.ca], probeUrl: 'https://probe.test/generate_204', internetUrl: 'https://198.51.100.10/', whoamiUrl: 'https://whoami.test/cdn-cgi/trace', upstreamDns: ['tcp://198.51.100.53'], finalMs: 3000, timing: { intervalMs: 100, samples: 30 } },
     onState: (s) => (state = s), notify: (t) => notes.push(t),
   })
@@ -69,6 +70,7 @@ const clean = async (what: string) => {
   // Ядра самого «мира» запущены от root и из другой папки.
   assert.deepEqual(ps.split('\n').filter((l) => /tonnel-core run/.test(l) && !/linux-x64/.test(l)), [], `${what}: остались процессы`)
   assert.deepEqual(Object.keys(os.networkInterfaces()).filter((n) => n.startsWith('utun')), [], `${what}: остался туннель`)
+  assert.equal(await barrierUp(), false, `${what}: остались запасные маршруты`)
   for (const s of mac().services) for (const p of Object.values(s.proxy) as any[]) assert.equal(p.on, false, `${what}: остался прокси`)
   assert.deepEqual(mac().services.map((s: any) => s.dns), [[], [], ['9.9.9.9']], `${what}: DNS не вернулся`)
 }
@@ -251,6 +253,56 @@ try {
     await a.c.setPrefs({ russianDirect: true }); await sleep(1500); assert.equal(await load('lavka.ru'), big); await sleep(4500); near(a.con().traffic!.down, 2 * big); console.log('   насчитано', JSON.stringify(a.con().traffic))
     await a.c.disconnect(); await a.c.connect(a.id(NL)); assert.ok((a.con().traffic?.down ?? 0) < 100_000, 'новое подключение начинается с нуля'); await a.c.shutdown()
   })
+  // ───── защита программ, которые нельзя выпускать без VPN ─────
+  const programs = mkdtempSync(path.join(os.tmpdir(), 'Защита ')); const C = path.join(programs, 'Claude.app'), T = path.join(programs, 'Другая.app')
+  for (const p of [C, T]) { mkdirSync(path.join(p, 'Contents', 'MacOS'), { recursive: true }); copyFileSync(process.execPath, path.join(p, 'Contents', 'MacOS', 'x')) } execFile('chmod', ['-R', 'a+rx', programs]); await sleep(300)
+  // Без остановки стучится на сайт по TCP и UDP, как программа, которая переподключается изо всех сил. Числовой адрес: DNS не должен её тормозить.
+  const knock = (p: string, mark: string) => { const ch = spawn(path.join(p, 'Contents', 'MacOS', 'x'), ['-e', `const u=require('node:dgram').createSocket('udp4');u.on('error',()=>{});setInterval(()=>{const r=require('node:http').get({host:'198.51.100.10',path:'/${mark}',agent:false,timeout:1500},x=>x.resume());r.on('timeout',()=>r.destroy());r.on('error',()=>{});${mark === 'guard' ? "u.send('x',27015,'198.51.100.10',()=>{})" : ''}},40)`], { stdio: 'ignore' }); return () => void ch.kill('SIGKILL') }
+  const seen = async (mark: string) => [...new Set((await world('/log')).site.filter((r: any) => r.path === `/${mark}`).map((r: any) => r.ip))] as string[]
+  const noLeak = async (what: string) => { assert.ok(!(await seen('guard')).includes(info.me), `${what}: TCP ушёл мимо VPN`); assert.ok(!(await world('/log')).udp.includes(info.me), `${what}: UDP ушёл мимо VPN`) }
+  const protect = async (dir?: string) => { const a = await app(dir); await a.c.importText(info.links.join('\n')); await a.c.setPrefs({ mode: 'tun' }); assert.deepEqual(await a.c.routeApp(C, 'guard'), { ok: true }); await a.c.connect(a.id(NL)); assert.equal(a.con().phase, 'on', JSON.stringify(a.con().error)); assert.deepEqual(a.con().guard, { state: 'on', all: false, apps: ['Claude'] }); return a }
+  const rootCore = "ps -eo pid,user,args | grep 'tonnel-core run -config /var/run' | grep -v grep"
+  const killRoot = async () => { const pid = (await execOut(rootCore)).trim().split(/\s+/)[0]; assert.ok(pid, 'ядро туннеля не найдено'); await execOut(`sudo -n /bin/sh -c 'kill -9 ${pid}'`) }
+  const crash = async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'авария ')); const child = spawn(process.execPath, [import.meta.filename, 'ДЕРЖАТЬ', 'guard', dir, C], { stdio: ['ignore', 'pipe', 'inherit'] })
+    await new Promise<void>((r) => child.stdout!.on('data', (b) => String(b).includes('ПОДКЛЮЧЕНО') && r())); await world('/clear'); const stop = knock(C, 'guard'), stopOther = knock(T, 'other'); await sleep(1500); assert.deepEqual(await seen('guard'), [S[0]])
+    child.kill('SIGKILL'); const t = Date.now(); while (!(await seen('other')).includes(info.me)) { if (Date.now() - t > 15_000) throw new Error('остальные программы остались без интернета'); await sleep(100) } console.log('   остальные снова в сети за', ((Date.now() - t) / 1000).toFixed(1), 'с')
+    return { dir, stop: () => { stop(); stopOther() } }
+  }
+  await test('защита: программа идёт через VPN вопреки правилам, отключение всё убирает', async () => {
+    const a = await protect(); await a.c.setPrefs({ russianDirect: true }); await a.c.setRest('direct'); await a.c.routeSites('198.51.100.10', 'direct'); await world('/clear')
+    const stop = knock(C, 'guard'), stopOther = knock(T, 'other'); await sleep(2000); assert.deepEqual(await seen('guard'), [S[0]]); 
+    // Изредка ядро не успевает узнать, чьё это соединение. Такое идёт через VPN: ошибка в безопасную сторону, но она должна оставаться редкой.
+    const other = (await world('/log')).site.filter((r: any) => r.path === '/other'), missed = other.filter((r: any) => r.ip !== info.me).length; console.log('   не узнано соединений', missed, 'из', other.length); assert.ok(other.length > 20 && missed / other.length < 0.1); await noLeak('при работе VPN'); stop(); stopOther()
+    await a.c.connect(a.id(SE)); assert.equal(a.con().server!.name, SE); await a.c.disconnect(); assert.equal(a.con().guard, null); assert.equal(a.con().error, null); assert.equal(await direct('lavka.ru'), info.me); await a.c.shutdown()
+  })
+  await test('защита: приложение убито, программа закрыта, остальные работают, новое подключение без щели', async () => {
+    const { dir, stop } = await crash(); await sleep(3000); await noLeak('после аварии'); assert.equal(await direct('lavka.ru'), info.me); assert.deepEqual(dnsNow(), ['192.168.77.1'])
+    const a = await app(dir); assert.deepEqual(a.con().guard, { state: 'held', all: false, apps: ['Claude'] }); assert.equal((await a.c.setPrefs({ mode: 'proxy' })).ok, false)
+    // Пароль не ввели: защита на месте.
+    writeFileSync('/var/tmp/fakemac/osascript', 'cancel'); await a.c.connect(a.id(NL)); assert.equal(a.con().phase, 'off'); assert.match(a.con().error!.text, /Пароль не введён/); assert.equal(a.con().guard?.state, 'held'); writeFileSync('/var/tmp/fakemac/osascript', 'ok')
+    await a.c.connect(a.id(NL)); assert.equal(a.con().phase, 'on', JSON.stringify(a.con().error)); assert.equal(a.con().guard?.state, 'on'); await sleep(1500); await noLeak('при новом подключении'); assert.equal(await direct('site.test'), S[0]); stop(); await a.c.shutdown()
+  })
+  await test('защита: после аварии снимается по просьбе', async () => {
+    const { dir, stop } = await crash(); const a = await app(dir); await noLeak('до снятия'); assert.deepEqual(await a.c.release(), { ok: true }); assert.equal(a.con().guard, null); await sleep(500); assert.ok((await seen('guard')).includes(info.me)); stop(); await a.c.shutdown()
+  })
+  await test('защита: ядро туннеля убито, мимо VPN не ушло ничего, VPN вернулся сам', async () => {
+    const a = await protect(); await world('/clear'); const stop = knock(C, 'guard'), stopOther = knock(T, 'other')
+    for (let i = 0; i < 3; i++) { await sleep(1000); await killRoot(); const t = Date.now(); while (!(await seen('other')).length || (await direct('site.test')) !== S[0]) { if (Date.now() - t > 15_000) throw new Error('туннель не вернулся'); await sleep(200) } } await a.until(() => a.con().phase === 'on')
+    await noLeak('пока туннель поднимался'); assert.deepEqual(await seen('other'), [S[0]]); assert.equal(await direct('site.test'), S[0]); stop(); stopOther(); await a.c.shutdown()
+  })
+  await test('защита: туннель не поднимается совсем, а потом исчезает и страж', async () => {
+    const a = await protect(); await world('/clear'); const stop = knock(C, 'guard'); const wrapper = '/var/run/tonnel.*/tonnel-core'
+    await execOut(`sudo -n /bin/sh -c 'for f in ${wrapper}; do mv $f $f.off; done'`); await killRoot(); await a.until(() => a.con().phase === 'off', 60_000); assert.deepEqual(a.con().guard, { state: 'held', all: true, apps: ['Claude'] }); assert.match(await direct('lavka.ru'), /ошибка/); await noLeak('без туннеля')
+    await execOut(`sudo -n /bin/sh -c 'pkill -9 -f "[m]ktemp -d /var/run/tonnel"'`); assert.deepEqual(await a.c.release(), { ok: true }); assert.equal(a.con().guard, null); assert.match(readFileSync('/var/tmp/fakemac/prompts', 'utf8'), /снять защиту/); assert.equal(await direct('lavka.ru'), info.me); stop(); await a.c.shutdown()
+  })
+  await test('защита: переподключение и обновление приложения без щели', async () => {
+    const a = await protect(); await world('/clear'); const stop = knock(C, 'guard'); await a.c.routeApp(T, 'direct'); await a.c.reconnect(); assert.equal(a.con().phase, 'on'); assert.equal(a.con().guard?.state, 'on'); await noLeak('при переподключении')
+    await a.c.shutdown(true); const b = await app(a.dir); assert.equal(b.con().guard?.state, 'held'); await b.c.resume(); assert.equal(b.con().phase, 'on'); await noLeak('при обновлении')
+    // Отметку сняли: при переподключении защита уходит.
+    await b.c.routeApp(C, null); await b.c.reconnect(); assert.equal(b.con().phase, 'on'); assert.equal(b.con().guard, null); assert.equal(await barrierUp(), false); stop(); await b.c.shutdown()
+  })
+  if (only === 'ДЕРЖАТЬ' && process.argv[3] === 'guard') { const a = await app(process.argv[4]); await a.c.importText(info.links.join('\n')); await a.c.setPrefs({ mode: 'tun' }); await a.c.routeApp(process.argv[5]!, 'guard'); await a.c.connect(a.id(NL)); assert.equal(a.con().guard?.state, 'on'); console.log('ПОДКЛЮЧЕНО'); await sleep(1e8) }
   if (only === 'ДЕРЖАТЬ') { await connect(process.argv[3] as VpnMode); console.log('ПОДКЛЮЧЕНО'); await sleep(1e8) }
   if (how === '--one') assert.equal(passed, 1); else if (how !== '--list') console.log(`\nПройдено: ${passed}`)
 } catch { process.exitCode = 1 }

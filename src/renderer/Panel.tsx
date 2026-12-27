@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react'
 import { jitterWord, pingStats } from '../shared/live.ts'
 import { volume } from '../shared/plan.ts'
-import { splitSummary } from '../shared/split.ts'
+import { nameList, splitSummary } from '../shared/split.ts'
 import type { AppState, ConnectionView, Ping, VpnMode } from '../shared/vpn.ts'
+import { Confirm } from './Confirm.tsx'
 import { Next } from './icons.tsx'
 import { Portal } from './Portal.tsx'
 
@@ -31,9 +32,10 @@ interface Props {
   onMode(m: VpnMode): void
   onLog(): void
   onSplit(): void
+  onRelease(): void
 }
 
-export function Panel({ state, onConnect, onDisconnect, onMode, onLog, onSplit }: Props) {
+export function Panel({ state, onConnect, onDisconnect, onMode, onLog, onSplit, onRelease }: Props) {
   const c = state.connection
   const off = c.phase === 'off'
   const scanning = off && state.search?.kind === 'scan'
@@ -43,18 +45,35 @@ export function Panel({ state, onConnect, onDisconnect, onMode, onLog, onSplit }
     return () => clearInterval(t)
   }, [])
   const last = c.log[0]
+  const guard = c.guard
+  const held = off && !scanning && guard?.state === 'held'
+  const names = guard ? nameList(guard.apps) : ''
+  // Отключение снимет защиту, поэтому сначала предупреждаем.
+  const [asked, setAsked] = useState(false)
+  const warn = guard !== null && !held && !['off', 'starting', 'stopping'].includes(c.phase)
+  useEffect(() => {
+    if (!warn) setAsked(false)
+  }, [warn])
   const what = splitSummary(state.prefs.split, state.prefs.russianDirect, off ? state.prefs.mode : c.mode)
   const ping = pingStats(c.pings)
   return (
     <section className={`panel phase-${scanning ? 'starting' : c.phase}`} aria-label="Подключение">
       <Portal phase={scanning ? 'starting' : c.phase} />
       <div className="status" role="status">
-        <h1>{scanning ? 'Выбираю сервер' : TITLE[c.phase]}</h1>
-        <p>{c.server ? c.server.name : scanning ? 'Быстрая проверка всей подписки' : off ? 'Сайты видят ваш настоящий адрес' : 'Проверяю серверы'}</p>
+        <h1>{scanning ? 'Выбираю сервер' : held ? 'VPN прервался' : TITLE[c.phase]}</h1>
+        <p>{c.server ? c.server.name : scanning ? 'Быстрая проверка всей подписки' : held ? 'Защита включена' : off ? 'Сайты видят ваш настоящий адрес' : 'Проверяю серверы'}</p>
       </div>
       {off && !scanning
-        ? <button className="main go" disabled={!state.servers.length} onClick={() => onConnect()}>Подключить</button>
-        : <button className="main" disabled={c.phase === 'stopping'} onClick={onDisconnect}>{c.phase === 'starting' || scanning ? 'Отменить' : c.phase === 'stopping' ? 'Отключаюсь…' : 'Отключить'}</button>}
+        ? <button className="main go" disabled={!state.servers.length} onClick={() => onConnect()}>{held ? 'Подключить снова' : 'Подключить'}</button>
+        : asked && warn
+        ? (
+          <div className="ask" role="alertdialog" aria-label="Отключить VPN?">
+            <p>{names}: защита снимется, и сайты увидят ваш настоящий адрес.</p>
+            <button className="danger" autoFocus onClick={() => { setAsked(false); onDisconnect() }}>Всё равно отключить</button>
+            <button onClick={() => setAsked(false)}>Отмена</button>
+          </div>
+        )
+        : <button className="main" disabled={c.phase === 'stopping'} onClick={() => (warn ? setAsked(true) : onDisconnect())}>{c.phase === 'starting' || scanning ? 'Отменить' : c.phase === 'stopping' ? 'Отключаюсь…' : 'Отключить'}</button>}
 
       {off ? (
         <>
@@ -64,7 +83,13 @@ export function Panel({ state, onConnect, onDisconnect, onMode, onLog, onSplit }
               {c.error.canForce && <button onClick={() => onConnect(true)}>Подключить всё равно</button>}
             </div>
           )}
-          <fieldset className="modes" disabled={scanning}>
+          {held && (
+            <div className="held">
+              <p>{guard.all ? 'Интернет закрыт для всех программ: защита перезапускается.' : `${names} без интернета, чтобы не показать ваш настоящий адрес. Остальные программы работают без VPN.`}</p>
+              <Confirm label="Снять защиту" sure="Показать настоящий адрес?" onYes={onRelease} />
+            </div>
+          )}
+          {!held && <fieldset className="modes" disabled={scanning}>
             <legend>Режим</legend>
             {MODES.map(([m, name, hint]) => (
               <label key={m} className={state.prefs.mode === m ? 'on' : ''}>
@@ -72,7 +97,7 @@ export function Panel({ state, onConnect, onDisconnect, onMode, onLog, onSplit }
                 <span><b>{name}</b><small>{hint}</small></span>
               </label>
             ))}
-          </fieldset>
+          </fieldset>}
           <button className="what" onClick={onSplit}><span><b>Что идёт через VPN</b><small>{what[0]!.toUpperCase() + what.slice(1)}</small></span><Next /></button>
         </>
       ) : (
@@ -84,6 +109,7 @@ export function Panel({ state, onConnect, onDisconnect, onMode, onLog, onSplit }
             <div title="Прошло через VPN с момента подключения"><dt>Трафик</dt><dd>{c.traffic ? <><span role="img" aria-label="Скачано">↓</span> {volume(c.traffic.down)} <span className="sent" role="img" aria-label="Отправлено">↑</span> {volume(c.traffic.up)}</> : '—'}</dd></div>
             <div><dt>Вас видят из</dt><dd>{c.exit && c.phase === 'on' ? <>{c.exit.country ? country.of(c.exit.country) : 'другой страны'} <span className="dim">{c.exit.ip}</span></> : c.phase === 'on' ? 'уточняю…' : '—'}</dd></div>
             <div><dt>Запасные</dt><dd>{c.reserves.length ? c.reserves.map((r) => <span key={r.id} className="reserve">{r.name} <span className="dim">{r.ms !== null ? `${Math.round(r.ms)} мс` : r.checked ? 'молчит' : ''}</span></span>) : 'нет'}</dd></div>
+            {guard && <div><dt>Защита</dt><dd>{guard.state === 'failed' ? <span className="wrong">не включилась</span> : <span title={`Если VPN прервётся, эти программы останутся без интернета: ${guard.apps.join(', ')}`}>{names}</span>}</dd></div>}
             <div><dt>Через VPN</dt><dd><button className="inline" onClick={onSplit} title="Выбрать сайты и программы">{what}</button>{c.since && <span className="dim"> {duration(now - c.since)}</span>}</dd></div>
           </dl>
         </div>

@@ -103,9 +103,9 @@ const isLocal = (p: ProxyState) => p.enabled && ['127.0.0.1', 'localhost', '::1'
  * Работает ли другой VPN. Чужой прокси, за которым никого нет, — след аварии, его просто выключим.
  * Возвращает, что именно мешает, или null.
  */
-export async function findOtherVpn(before: ServiceProxy[]): Promise<'proxy' | 'tunnel' | null> {
+export async function findOtherVpn(before: ServiceProxy[], own: string[] = []): Promise<'proxy' | 'tunnel' | null> {
   const [base, out] = await Promise.all([defaultInterface(), interfaceTo('1.1.1.1')])
-  const tunnel = (i: string | null) => i !== null && /^(utun|ppp|ipsec|tun)/.test(i)
+  const tunnel = (i: string | null) => i !== null && !own.includes(i) && /^(utun|ppp|ipsec|tun)/.test(i)
   if (tunnel(out) || tunnel(base)) return 'tunnel'
   const ports = new Set(before.flatMap((s) => Object.values(s.proxies).filter(isLocal).map((p) => p.port)))
   for (const p of ports) if (await portAlive(p)) return 'proxy'
