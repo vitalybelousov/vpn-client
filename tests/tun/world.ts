@@ -130,7 +130,7 @@ async function main() {
     if (req.url === '/big') return void res.end(Buffer.alloc(20 << 20, 7))
     res.end(ip)
   }
-  const tlsSite = https.createServer({ cert: pem, key: keyPem, ALPNProtocols: ['h2', 'http/1.1'] }, site).listen(443, SITE)
+  const tlsSite = https.createServer({ cert: pem, key: keyPem, ALPNProtocols: ['h2', 'http/1.1'], keepAliveTimeout: 60_000 }, site).listen(443, SITE)
   tlsSite.on('tlsClientError', () => {})
   http.createServer(site).listen(80, SITE)
   // Подменённый ответ DNS ведёт сюда. Если кто-то дошёл, значит, имя узнали мимо VPN.
@@ -171,12 +171,13 @@ async function main() {
   const procs: (ChildProcess | null)[] = SERVERS.map(() => null)
   /** Скачущий сервер: то и дело замирает на полсекунды. Промежутки случайные, чтобы не совпасть с ритмом проверок. */
   const shakes = new Map<number, NodeJS.Timeout>()
-  const shake = (i: number, on: boolean) => {
+  const shake = (i: number, on: boolean, all = false) => {
+    const kill = (s: NodeJS.Signals) => (all ? procs : [procs[i]]).forEach((p) => p?.kill(s))
     clearTimeout(shakes.get(i))
     shakes.delete(i)
-    procs[i]?.kill('SIGCONT')
+    kill('SIGCONT')
     const step = (stop: boolean) => {
-      procs[i]?.kill(stop ? 'SIGSTOP' : 'SIGCONT')
+      kill(stop ? 'SIGSTOP' : 'SIGCONT')
       shakes.set(i, setTimeout(step, stop ? 500 : 200 + Math.random() * 800, !stop))
     }
     if (on) step(true)
@@ -208,7 +209,7 @@ async function main() {
     if (u.pathname === '/info') out = { ca: pem, links, extra, me: ME, servers: SERVERS }
     else if (u.pathname === '/kill') stop(i)
     else if (u.pathname === '/start') await start(i)
-    else if (u.pathname === '/shake') shake(i, u.searchParams.get('on') === '1')
+    else if (u.pathname === '/shake') shake(i, u.searchParams.get('on') === '1', u.searchParams.get('all') === '1')
     else if (u.pathname === '/more') subscription = Buffer.from([...links, ...(u.searchParams.get('on') === '1' ? extra : [])].join('\n')).toString('base64')
     else if (u.pathname === '/silent') sh(`nft delete table inet lab 2>/dev/null; nft 'table inet lab { chain c { type filter hook input priority 0; policy accept; ip daddr ${SERVERS[i]} drop; }; }'`)
     else if (u.pathname === '/internet-off') sh(`nft delete table inet lab 2>/dev/null; nft 'table inet lab { chain c { type filter hook input priority 0; policy accept; iif w0 ip daddr 198.51.100.0/24 drop; }; }'`)

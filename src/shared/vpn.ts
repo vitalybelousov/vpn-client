@@ -154,7 +154,13 @@ export interface Bridge {
   chooseUpdate(): Promise<Reply>
   checkUpdate(): Promise<Reply>
   dismissUpdate(): Promise<Reply>
+  /** Окошко в строке меню: показать большое окно, закрыться, сообщить свою высоту. */
+  openWindow(): Promise<Reply>
+  onPopup(cb: (open: boolean) => void): () => void
+  closePopup(): Promise<Reply>
+  resizePopup(height: number): Promise<Reply>
+  quit(): Promise<Reply>
 }
 
-export const METHODS = ['state', 'importText', 'importClipboard', 'registerDevice', 'refresh', 'openProvider', 'forget', 'connect', 'disconnect', 'dismissAdvice', 'search', 'stopSearch', 'setPrefs', 'setRest', 'routeSites', 'routeApp', 'installedApps', 'chooseApp', 'reconnect', 'release', 'copyReport', 'installUpdate', 'chooseUpdate', 'checkUpdate', 'dismissUpdate'] as const
+export const METHODS = ['state', 'importText', 'importClipboard', 'registerDevice', 'refresh', 'openProvider', 'forget', 'connect', 'disconnect', 'dismissAdvice', 'search', 'stopSearch', 'setPrefs', 'setRest', 'routeSites', 'routeApp', 'installedApps', 'chooseApp', 'reconnect', 'release', 'copyReport', 'installUpdate', 'chooseUpdate', 'checkUpdate', 'dismissUpdate', 'openWindow', 'closePopup', 'resizePopup', 'quit'] as const
 export const CHANNEL = (m: string) => `tonnel:${m}`

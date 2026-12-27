@@ -109,6 +109,9 @@ progress::-webkit-progress-value { background: var(--ink); border-radius: 2px; t
 .offer button:hover:not(:disabled) { background: #2a3953; }
 .offer .yes { background: var(--lamp); border-color: var(--lamp); color: #06281a; }
 .offer .yes:hover:not(:disabled) { background: #7af6b6; }
+/* Последнее событие говорит то же самое, а место нужно строкам о подключении. */
+.offer ~ .event { display: none; }
+@media (max-height: 719px) { .offer ~ .live .pulse { display: none; } }
 .held { margin-top: 20px; padding: 12px; border-radius: 10px; background: #1f2b41; font-size: 13px; }
 .held button { margin-top: 10px; background: transparent; border-color: #3a4b66; color: var(--wall-text); }
 .held button:hover:not(:disabled) { background: #223049; }
@@ -118,6 +121,7 @@ progress::-webkit-progress-value { background: var(--ink); border-radius: 2px; t
 .pulse b { font-size: 20px; font-weight: 650; font-variant-numeric: tabular-nums; }
 .pulse p .dim { margin-left: auto; font-size: 12px; }
 .pulse svg { display: block; width: 100%; height: 40px; margin: 4px 0 14px; border-bottom: 1px solid var(--line); }
+@media (max-height: 659px) { .pulse svg { height: 24px; margin: 0 0 10px; } .live { margin-top: 10px; } }
 .pulse rect { fill: var(--lamp); }
 .pulse .shaky { fill: var(--amber); }
 .pulse .miss { fill: var(--red); }

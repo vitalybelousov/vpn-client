@@ -19,7 +19,7 @@ import { ADVICE_MS, advise, health, troubleOf, type Advice } from './advice.ts'
 import { bindOutbound, buildTunnelConfig, DIRECT_ID, directOutbound, hostNames, STATS_ID, statsOutbound, UPSTREAM_DNS, type LocalPorts, type ProcessRules, type TunnelPlan } from './config.ts'
 import { readTraffic } from './traffic.ts'
 import { compileSites } from './split.ts'
-import { fetchThrough, reachable, Watch, type CheckResult } from './watch.ts'
+import { fetchThrough, reachable, Watch } from './watch.ts'
 
 export interface Candidate {
   id: string
@@ -58,7 +58,7 @@ const ACTIVE_EVERY = 2000
 const RESERVE_EVERY = 15_000
 /** Вместе с включённым под наблюдением пять серверов. */
 const RESERVES = 4
-/** Включённый скакнул: чаще этого запасные ради сравнения не тревожим. */
+/** Включённый медлит: чаще этого запасные ради сравнения не тревожим. */
 const COMPARE_EVERY = 4000
 /** Предлагаем другой сервер не чаще раза в полчаса, а после отказа молчим час. */
 const ADVICE_PAUSE = 30 * 60_000
@@ -543,7 +543,12 @@ export class Session {
     void this.#count()
     const watch = this.#active && this.#watches.get(this.#active.id)
     if (watch) {
-      const r = await watch.check()
+      // Ответ задерживается: смотрим на запасные сразу, пока плохая минута не прошла. Если медлят и они, дело в сети человека.
+      const calm = median(this.#seen(this.#pings).flatMap((p) => (p.ms === null ? [] : [p.ms])).sort((a, b) => a - b))
+      const late = calm === null || this.#phase !== 'on' ? undefined : setTimeout(() => {
+        if (Date.now() - this.#reservesAt > COMPARE_EVERY) this.#checkReserves(Date.now())
+      }, calm + JUMP_MS)
+      const r = await watch.check().finally(() => clearTimeout(late))
       if (life.aborted) return
       // Пока шла проверка, сервер могли сменить: старый ответ больше ничего не значит.
       if (watch === this.#watches.get(this.#active!.id)) {
@@ -555,7 +560,7 @@ export class Session {
             this.#reservesAt = 0
             this.#judgeFrom = Date.now()
           }
-          if (this.#phase === 'on') this.#advise(started, r)
+          if (this.#phase === 'on') this.#advise(started)
           if (this.#phase === 'on' && this.#shaky()) await this.#exclusive(() => this.#replaceShaky())
         } else {
           // Не ответил ни по старому соединению, ни по новому. Решение примет activeDied после ещё одной попытки.
@@ -571,18 +576,16 @@ export class Session {
     for (const c of this.#reserves) void this.#watches.get(c.id)?.check().then(() => this.#d.onChange())
   }
 
+  /** Ответы, по которым можно судить о нынешнем сервере и нынешней сети. */
+  #seen = (list: Ping[]) => list.filter((p) => p.t >= this.#judgeFrom && !p.switched)
+
   /** Включённый сервер сбоит, а запасной работает ровно: предлагаем сменить, но сами связь не рвём. */
-  #advise(now: number, last: CheckResult) {
+  #advise(now: number) {
     const active = this.#active!
     const span = this.#d.adviceMs ?? ADVICE_MS
-    const seen = (list: Ping[]) => list.filter((p) => p.t >= this.#judgeFrom && !p.switched)
-    const mine = health(seen(this.#pings), now, span, ACTIVE_EVERY)
-    // Скачок у включённого: сразу смотрим на запасные. Если скачут и они, дело в сети человека.
-    const calm = mine?.median ?? median(seen(this.#pings).flatMap((p) => (p.ms === null ? [] : [p.ms])).sort((a, b) => a - b))
-    if ((last.retried || (calm !== null && last.ms! > calm + JUMP_MS)) && now - this.#reservesAt > COMPARE_EVERY) this.#checkReserves(now)
-
+    const mine = health(this.#seen(this.#pings), now, span, ACTIVE_EVERY)
     const tested = this.#d.tested(active.id)
-    const reserves = this.#reserves.map((c) => ({ id: c.id, health: health(seen(this.#watches.get(c.id)!.history), now, span, RESERVE_EVERY) }))
+    const reserves = this.#reserves.map((c) => ({ id: c.id, health: health(this.#seen(this.#watches.get(c.id)!.history), now, span, RESERVE_EVERY) }))
     const next = advise(mine, tested, reserves, this.#advice)
     if (next && !this.#blamed && troubleOf(mine!, tested) === 'rough') {
       this.#blamed = true

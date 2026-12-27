@@ -10,7 +10,7 @@ import { Portal } from './Portal.tsx'
 const country = new Intl.DisplayNames(['ru'], { type: 'region' })
 const clock = new Intl.DateTimeFormat('ru-RU', { hour: '2-digit', minute: '2-digit' })
 
-const TITLE: Record<ConnectionView['phase'], string> = {
+export const TITLE: Record<ConnectionView['phase'], string> = {
   off: 'VPN выключен', starting: 'Подключаюсь', on: 'Подключено', switching: 'Меняю сервер', offline: 'Нет интернета', searching: 'Ищу живой сервер', lost: 'Сервер не отвечает', stopping: 'Отключаюсь',
 }
 const MODES: [VpnMode, string, string][] = [
@@ -77,13 +77,7 @@ export function Panel({ state, onConnect, onDisconnect, onSwitch, onDismissAdvic
         )
         : <button className="main" disabled={c.phase === 'stopping'} onClick={() => (warn ? setAsked(true) : onDisconnect())}>{c.phase === 'starting' || scanning ? 'Отменить' : c.phase === 'stopping' ? 'Отключаюсь…' : 'Отключить'}</button>}
 
-      {c.advice && !asked && (
-        <div className="offer" role="group" aria-label="Предложение сменить сервер">
-          <p>{c.advice.why === 'slow' ? 'Сервер стал медленнее.' : 'Сервер работает с перебоями.'} «{c.advice.name}» сейчас {c.advice.why === 'slow' ? 'быстрее' : 'стабильнее'}.</p>
-          <button className="yes" onClick={() => onSwitch(c.advice!.id)} title="Связь прервётся на пару секунд">Переключиться</button>
-          <button onClick={onDismissAdvice} title="Час не напоминать">Не сейчас</button>
-        </div>
-      )}
+      {c.advice && !asked && <Offer advice={c.advice} onSwitch={onSwitch} onDismiss={onDismissAdvice} />}
 
       {off ? (
         <>
@@ -132,6 +126,18 @@ export function Panel({ state, onConnect, onDisconnect, onSwitch, onDismissAdvic
         </button>
       )}
     </section>
+  )
+}
+
+/** Включённый сервер сбоит, а запасной работает лучше: спрашиваем, прежде чем рвать связь. */
+export function Offer({ advice, onSwitch, onDismiss }: { advice: NonNullable<ConnectionView['advice']>; onSwitch(id: string): void; onDismiss(): void }) {
+  const slow = advice.why === 'slow'
+  return (
+    <div className="offer" role="group" aria-label="Предложение сменить сервер">
+      <p>{slow ? 'Сервер стал медленнее.' : 'Сервер работает с перебоями.'} «{advice.name}» сейчас {slow ? 'быстрее' : 'стабильнее'}.</p>
+      <button className="yes" onClick={() => onSwitch(advice.id)} title="Связь прервётся на пару секунд">Переключиться</button>
+      <button onClick={onDismiss} title="Час не напоминать">Не сейчас</button>
+    </div>
   )
 }
 
