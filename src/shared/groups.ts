@@ -15,13 +15,13 @@ export const steadyWord = ({ servers, connection }: AppState): string | null => 
 }
 
 export type Level = 'steady' | 'almost' | 'rough' | 'bad' | 'silent' | 'unknown'
-export const LEVELS: { id: Level; name: string; bars: number }[] = [
-  { id: 'steady', name: 'Ровно', bars: 4 },
-  { id: 'almost', name: 'Почти ровно', bars: 3 },
-  { id: 'rough', name: 'Скачет', bars: 2 },
-  { id: 'bad', name: 'Сильно скачет', bars: 1 },
-  { id: 'silent', name: 'Не отвечает', bars: 0 },
-  { id: 'unknown', name: 'Неизвестно', bars: 0 },
+export const LEVELS: { id: Level; name: string }[] = [
+  { id: 'steady', name: 'Ровно' },
+  { id: 'almost', name: 'Почти ровно' },
+  { id: 'rough', name: 'Скачет' },
+  { id: 'bad', name: 'Сильно скачет' },
+  { id: 'silent', name: 'Не отвечает' },
+  { id: 'unknown', name: 'Неизвестно' },
 ]
 const BY_BARS: Record<1 | 2 | 3 | 4, Level> = { 4: 'steady', 3: 'almost', 2: 'rough', 1: 'bad' }
 

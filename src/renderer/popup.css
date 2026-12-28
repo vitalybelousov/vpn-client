@@ -20,7 +20,7 @@
 .quick .inline { flex: none; }
 .quick > progress { display: block; width: calc(100% - 16px); margin: 0 8px 8px; }
 .quick .note { margin: 0 0 6px; padding: 8px; }
-.popup .row { grid-template-columns: minmax(0, 1fr) 18px 52px; min-height: 34px; gap: 10px; font-size: 13px; }
+.popup .row { grid-template-columns: minmax(0, 1fr) 50px 52px; min-height: 34px; gap: 10px; font-size: 13px; }
 .popup .row .ms { grid-column: 3; }
 .quick .empty { padding: 16px 8px; font-size: 13px; }
 

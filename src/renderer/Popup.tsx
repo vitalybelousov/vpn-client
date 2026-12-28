@@ -4,8 +4,9 @@ import type { AppState, Bridge, Reply } from '../shared/vpn.ts'
 import { Confirm } from './Confirm.tsx'
 import { Offer, TITLE } from './Panel.tsx'
 import { Portal } from './Portal.tsx'
-import { Bars, STAGE } from './Servers.tsx'
-import { steadiness, steadyWord } from '../shared/groups.ts'
+import { STAGE } from './Servers.tsx'
+import { QualitySpark } from './Spark.tsx'
+import { levelOf, steadiness, steadyWord } from '../shared/groups.ts'
 
 const api = (window as unknown as { tonnel: Bridge }).tonnel
 /** Сколько лучших серверов предлагаем. Весь список есть в окне. */
@@ -139,7 +140,7 @@ export function Popup() {
                   <li key={x.id}>
                     <button className={`row ${active ? 'active' : ''}`} disabled={busy || active} aria-current={active || undefined} title={[x.name, steady?.text].filter(Boolean).join(', ')} onClick={() => void act(api.connect(x.id))}>
                       <span className="name">{x.name}</span>
-                      {steady ? <Bars level={steady.level} /> : <span />}
+                      <QualitySpark q={x.quality} level={levelOf(x)} />
                       <span className="ms">{x.quality?.ok && x.quality.median !== null ? <>{Math.round(x.quality.median)}<small> мс</small></> : ''}</span>
                     </button>
                   </li>

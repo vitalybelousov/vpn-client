@@ -1,4 +1,5 @@
 import os from 'node:os'
+import { trail } from '../shared/trail.ts'
 import { closed, opened, pruned, type HistoryEnd, type HistoryView, type HistoryWhy } from '../shared/history.ts'
 import { computeMetrics, exclusionReason, isSteady, LOSS_MS, screeningVerdict, stabilityScore } from '../shared/metrics.ts'
 import { DEFAULT_SETTINGS, type Settings } from '../shared/types.ts'
@@ -675,14 +676,15 @@ export class Controller {
     if (s && s.state === 'complete') {
       const m = computeMetrics(s.probes, s.planned, 800)
       const bad = exclusionReason(s, m, null)
-      return { tier: s.short ? 'short' : 'final', ok: bad === null, median: m.median, p95: m.p95, jitter: m.jitter, failurePct: m.failurePct ?? 100, jumps: m.jumps, score: m.score, at, ...(bad ? { reason: bad } : {}) }
+      return { tier: s.short ? 'short' : 'final', ok: bad === null, median: m.median, p95: m.p95, jitter: m.jitter, failurePct: m.failurePct ?? 100, jumps: m.jumps, trail: trail(s.probes, m.median), score: m.score, at, ...(bad ? { reason: bad } : {}) }
     }
     if (!screening || screening.probes.length < 3) return null
     // Серия ещё идёт: отклик уже честный, а о ровности судить рано.
     const live = s && s.state === 'running' && s.probes.length >= 3 ? s : null
-    const m = computeMetrics(live ? live.probes : screening.probes, live ? live.planned : 3, 800)
+    const probes = live ? live.probes : screening.probes
+    const m = computeMetrics(probes, live ? live.planned : 3, 800)
     const ok = screeningVerdict(screening.probes, 800).verdict !== 'insufficient'
-    return { tier: 'scan', ok, median: m.median, p95: null, jitter: null, failurePct: live ? 0 : (m.failurePct ?? 100), score: null, at, ...(s?.note ? { reason: s.note } : {}) }
+    return { tier: 'scan', ok, median: m.median, p95: null, jitter: null, failurePct: live ? 0 : (m.failurePct ?? 100), ...(live ? {} : { trail: trail(probes, m.median) }), score: null, at, ...(s?.note ? { reason: s.note } : {}) }
   }
 
   /** Сохраняет оценки. До кого очередь не дошла, у тех остаются прежние. */
