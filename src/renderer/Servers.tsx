@@ -4,7 +4,7 @@ import { groupServers, levelLabel, levelOf, LEVELS, steadiness, type Group, type
 import { expireLine, plural, refillLine, trafficLeft, trafficLine } from '../shared/plan.ts'
 import type { AppState, QualityView, ServerView, UpdateView } from '../shared/vpn.ts'
 import { QualitySpark, SampleSpark } from './Spark.tsx'
-import { Gear, Repeat, Search } from './icons.tsx'
+import { Gear, Info, More, Repeat, Search } from './icons.tsx'
 
 export const STAGE = { preparing: 'Готовлю проверку', screening: 'Ищу живые серверы', short: 'Сравниваю быстрые', final: 'Лучшие проверяются минуту', paused: 'Жду сеть' } as const
 
@@ -17,6 +17,7 @@ export function ago(t: number): string {
   if (m < 48 * 60) return `${Math.round(m / 60)} ч назад`
   return `${Math.round(m / 1440)} ${plural(Math.round(m / 1440), 'день', 'дня', 'дней')} назад`
 }
+const LINK = { site: 'Сайт провайдера', support: 'Поддержка провайдера' } as const
 const ALL_LEVELS = LEVELS.map((l) => l.id)
 const eta = (ms: number) => (ms < 55_000 ? `ещё около ${Math.max(5, Math.round(ms / 5000) * 5)} с` : `ещё около ${Math.round(ms / 60_000)} мин`)
 
@@ -34,6 +35,7 @@ interface Props {
   state: AppState
   onPick(id: string): void
   onSearch(): void
+  onSearchAndConnect(): void
   onStopSearch(): void
   onRefresh(): void
   onProvider(): void
@@ -42,7 +44,7 @@ interface Props {
   onDismissUpdate(): void
 }
 
-export function Servers({ state, onPick, onSearch, onStopSearch, onRefresh, onProvider, onSettings, onUpdate, onDismissUpdate }: Props) {
+export function Servers({ state, onPick, onSearch, onSearchAndConnect, onStopSearch, onRefresh, onProvider, onSettings, onUpdate, onDismissUpdate }: Props) {
   const [query, setQuery] = useState('')
   const [picked, setCountry] = useState('')
   const [levels, setLevels] = useState<Level[]>(ALL_LEVELS)
@@ -69,14 +71,17 @@ export function Servers({ state, onPick, onSearch, onStopSearch, onRefresh, onPr
     <section className="servers" aria-label="Серверы">
       <header>
         <div className="source">
-          <h2 title={src.name}>{src.name}</h2>
+          <div className="title">
+            <h2 title={src.name}>{src.name}</h2>
+            {src.link && <button className="icon" onClick={onProvider} aria-label={`${LINK[src.link]}, откроется в браузере`} title={`${LINK[src.link]}. Откроется в браузере`}><Info /></button>}
+          </div>
           <p>{n} {plural(n, 'сервер', 'сервера', 'серверов')}{src.busy ? ', обновляю…' : `, обновлено ${ago(src.updatedAt)}`}</p>
         </div>
         {src.canRefresh && <button className="icon" disabled={src.busy || s !== null} onClick={onRefresh} aria-label="Обновить подписку" title="Обновить подписку"><Repeat /></button>}
         <button className="icon" onClick={onSettings} aria-label="Настройки" title="Настройки"><Gear /></button>
       </header>
 
-      <Plan src={src} onProvider={onProvider} />
+      <Plan src={src} />
       {state.update && <Update u={state.update} vpnOn={state.connection.phase !== 'off'} mode={state.prefs.mode} onInstall={onUpdate} onDismiss={onDismissUpdate} />}
       {src.error && <p className="note bad">Подписка не обновилась: {src.error}. Работаю со старым списком.</p>}
       {!src.saved && <p className="note bad">macOS не дала сохранить подписку. После закрытия приложения её придётся добавить снова.</p>}
@@ -90,7 +95,7 @@ export function Servers({ state, onPick, onSearch, onStopSearch, onRefresh, onPr
           </select>
         )}
         <Steady servers={state.servers} levels={levels} disabled={s !== null} onChange={setLevels} />
-        {s ? <button onClick={onStopSearch}>Остановить</button> : <button className="primary" onClick={onSearch} title="Проверит все серверы и сравнит пять лучших не меньше минуты. Подключение при этом не прервётся">Найти лучший</button>}
+        {s ? <button onClick={onStopSearch}>Остановить</button> : <Find off={activeId === null} tun={state.prefs.mode === 'tun'} onSearch={onSearch} onSearchAndConnect={onSearchAndConnect} />}
       </div>
       {s ? (
         <div className="progress" role="status">
@@ -141,20 +146,17 @@ function useGroups(state: AppState, shown: ServerView[], activeId: string | null
   return groups
 }
 
-/** Выбор по ровности: можно отметить несколько вариантов. */
-function Steady({ servers, levels, disabled, onChange }: { servers: ServerView[]; levels: Level[]; disabled: boolean; onChange(l: Level[]): void }) {
+/** Меню под кнопкой. Закрывается щелчком мимо и по Esc, фокус возвращается на кнопку, которая его открыла. */
+function useMenu() {
   const [open, setOpen] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    if (disabled) setOpen(false)
-  }, [disabled])
   useEffect(() => {
     if (!open) return
     const away = (e: Event) => !ref.current!.contains(e.target as Node) && setOpen(false)
     const esc = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return
       setOpen(false)
-      ref.current!.querySelector('button')!.focus()
+      ref.current!.querySelector<HTMLElement>('[aria-expanded]')!.focus()
     }
     document.addEventListener('pointerdown', away)
     document.addEventListener('focusin', away)
@@ -165,6 +167,30 @@ function Steady({ servers, levels, disabled, onChange }: { servers: ServerView[]
       document.removeEventListener('keydown', esc)
     }
   }, [open])
+  return { open, setOpen, ref }
+}
+
+function Find({ off, tun, onSearch, onSearchAndConnect }: { off: boolean; tun: boolean; onSearch(): void; onSearchAndConnect(): void }) {
+  const { open, setOpen, ref } = useMenu()
+  return (
+    <div className="best" ref={ref}>
+      <button className="primary" onClick={onSearch} title="Проверит все серверы и сравнит пять лучших не меньше минуты. Подключение при этом не прервётся">Найти лучший</button>
+      <button className="primary more" aria-label="Ещё" aria-expanded={open} onClick={() => setOpen(!open)}><More /></button>
+      {open && (
+        <div className="menu">
+          <button onClick={onSearchAndConnect}><b>Найти лучший и подключиться</b><small>{off ? `VPN включится сам, когда проверка закончится${tun ? '. macOS спросит пароль' : ''}` : 'Когда проверка закончится, сервер сменится сам. Связь прервётся на пару секунд'}</small></button>
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** Выбор по ровности: можно отметить несколько вариантов. */
+function Steady({ servers, levels, disabled, onChange }: { servers: ServerView[]; levels: Level[]; disabled: boolean; onChange(l: Level[]): void }) {
+  const { open, setOpen, ref } = useMenu()
+  useEffect(() => {
+    if (disabled) setOpen(false)
+  }, [disabled, setOpen])
   const all = levels.length === LEVELS.length
   return (
     <div className="steadies" ref={ref}>
@@ -189,7 +215,7 @@ function Steady({ servers, levels, disabled, onChange }: { servers: ServerView[]
 }
 
 /** Остаток и срок от провайдера. Чего он не прислал, того и не показываем. */
-function Plan({ src, onProvider }: { src: NonNullable<AppState['source']>; onProvider(): void }) {
+function Plan({ src }: { src: NonNullable<AppState['source']> }) {
   const [now, setNow] = useState(Date.now())
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 60_000)
@@ -198,16 +224,13 @@ function Plan({ src, onProvider }: { src: NonNullable<AppState['source']>; onPro
   const p = src.plan
   const lines = p ? [trafficLine(p), expireLine(p, now)].filter((x) => x !== null) : []
   const refill = p && refillLine(p, now)
-  if (!lines.length && !refill && !src.link) return null
+  if (!lines.length && !refill) return null
   const left = p && trafficLeft(p)
   return (
     <div className="plan">
-      <div>
-        {lines.length > 0 && <p>{lines.map((x, i) => <span key={x.text} className={x.warn ? 'warn' : ''}>{i ? x.text : x.text[0]!.toUpperCase() + x.text.slice(1)}</span>)}</p>}
-        {left !== null && <progress className={trafficLine(p!)!.warn ? 'warn' : ''} max={1} value={1 - left / p!.total!} aria-label="Потрачено трафика" />}
-        {refill && <p className="dim">{refill}</p>}
-      </div>
-      {src.link && <button onClick={onProvider} title="Откроется в браузере">{src.link === 'site' ? 'Сайт провайдера' : 'Поддержка'}</button>}
+      {lines.length > 0 && <p>{lines.map((x, i) => <span key={x.text} className={x.warn ? 'warn' : ''}>{i ? x.text : x.text[0]!.toUpperCase() + x.text.slice(1)}</span>)}</p>}
+      {left !== null && <progress className={trafficLine(p!)!.warn ? 'warn' : ''} max={1} value={1 - left / p!.total!} aria-label="Потрачено трафика" />}
+      {refill && <p className="dim">{refill}</p>}
     </div>
   )
 }

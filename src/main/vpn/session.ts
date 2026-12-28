@@ -563,11 +563,14 @@ export class Session {
     await side?.core.stop()
   }
 
+  /** Подбор проверил всех заново: заменённые прежде запасные снова наравне с остальными. */
+  forgive() {
+    this.#bench.clear()
+  }
+
   /** Подбор закончился: в запас берём лучших по нему. Связь не прерывается, включённый сервер остаётся прежним. */
   refreshReserves(): Promise<void> {
     return this.#exclusive(async () => {
-      // Подбор только что проверил всех заново: прежние обиды больше не в счёт.
-      this.#bench.clear()
       if (this.#phase === 'on' && this.#active) await this.#watchReserves(this.#spare(this.#active, this.#d.candidates()))
     })
   }

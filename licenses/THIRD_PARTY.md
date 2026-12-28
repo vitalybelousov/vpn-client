@@ -8,5 +8,9 @@
 | React и React DOM, Scheduler | 19.3.1, 0.28.0 | MIT | https://github.com/facebook/react |
 | ws | 8.23.4 | MIT | https://github.com/websockets/ws |
 | yaml | 2.9.1 | ISC | https://github.com/eemeli/yaml |
+| d3-geo, d3-array, internmap | 3.1.2, 3.2.5, 2.0.3 | ISC | https://github.com/d3/d3-geo |
+| topojson-client | 3.1.0 | ISC | https://github.com/topojson/topojson-client |
+| world-atlas, карта Natural Earth | 2.0.2 | ISC, карта в общественном достоянии | https://github.com/topojson/world-atlas |
+| Значки icons.download | 2026-12-28 | лицензия сайта: можно в приложениях, нельзя раздавать набором | https://icons.download/ |
 
 Xray-core поставляется отдельным исполняемым файлом из официального релиза. Код не изменён. Файл переименован в `tonnel-core`, чтобы приложение не путало его с ядром Happ, а в сборке для macOS он дополнительно получает локальную подпись. Исходный код этой версии доступен по ссылке выше на условиях Mozilla Public License 2.0.
