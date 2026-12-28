@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { serverCountry } from '../shared/places.ts'
 import { nameList } from '../shared/split.ts'
 import type { AppState, Bridge, Reply } from '../shared/vpn.ts'
 import { Confirm } from './Confirm.tsx'
 import { Offer, TITLE } from './Panel.tsx'
-import { Portal } from './Portal.tsx'
+import { homeLine, Planet } from './Planet.tsx'
 import { STAGE } from './Servers.tsx'
 import { QualitySpark } from './Spark.tsx'
 import { levelOf, steadiness, steadyWord } from '../shared/groups.ts'
@@ -82,12 +83,12 @@ export function Popup() {
     : c.server ? c.server.name
     : scanning ? 'Быстрая проверка всей подписки'
     : held ? (guard!.all ? 'Интернет закрыт для всех программ' : `${names} без интернета`)
-    : off ? 'Сайты видят ваш настоящий адрес' : 'Проверяю серверы'
+    : off ? homeLine() : 'Проверяю серверы'
   return (
     <main ref={box} data-open={open}>
       <section className={`panel phase-${phase}`} aria-label="Подключение">
         <div className="now">
-          <Portal phase={phase} />
+          <Planet phase={phase} country={c.server && serverCountry(c.server.name, c.exit?.country ?? null)} />
           <div className="status" role="status">
             <h1>{scanning ? 'Выбираю сервер' : held ? 'VPN прервался' : TITLE[c.phase]}</h1>
             <p title={c.server?.name}>{line}</p>

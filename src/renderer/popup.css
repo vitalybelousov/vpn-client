@@ -1,17 +1,17 @@
-/* Окошко под значком в строке меню. Цвета, кнопки и туннель берёт из styles.css. */
+/* Окошко под значком в строке меню. Цвета, кнопки и планету берёт из styles.css. */
 .popup, .popup body, .popup #root { height: auto; }
-.popup .panel { padding: 16px; -webkit-app-region: no-drag; }
+.popup .panel { padding: 16px 16px 14px; -webkit-app-region: no-drag; }
 .now { display: flex; align-items: center; gap: 14px; margin-bottom: 14px; }
-.now .portal { width: 104px; min-height: 0; flex: none; }
+.now .planet { width: 104px; height: 72px; min-height: 0; margin: 0; flex: none; }
 .now .status { flex: 1; min-width: 0; margin: 0; text-align: left; }
 .now .status h1 { font-size: 18px; }
 /* Две строки, а не одна: у провайдеров бывают длинные названия. */
 .now .status p { font-size: 13px; white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .now .status .ping { display: block; color: var(--dim); }
-.ping b { font-weight: 600; font-variant-numeric: tabular-nums; color: var(--state); }
+.ping b { font-weight: 600; font-variant-numeric: tabular-nums; color: var(--good); }
 .popup .main { min-height: 40px; font-size: 15px; }
-.popup .panel > .danger { margin-top: 8px; background: transparent; border-color: transparent; color: #ffb4ab; }
-.popup .panel > .danger:hover { background: #223049; }
+.popup .panel > .danger { margin-top: 8px; background: none; }
+.popup .panel > .danger:hover { background: var(--press); }
 .popup .panel > p.trouble { margin: 0 0 12px; }
 
 .quick { padding: 10px 8px 8px; }
@@ -20,10 +20,10 @@
 .quick .inline { flex: none; }
 .quick > progress { display: block; width: calc(100% - 16px); margin: 0 8px 8px; }
 .quick .note { margin: 0 0 6px; padding: 8px; }
-.popup .row { grid-template-columns: minmax(0, 1fr) 50px 52px; min-height: 34px; gap: 10px; font-size: 13px; }
+.popup .row { grid-template-columns: minmax(0, 1fr) 50px 52px; min-height: 36px; gap: 10px; font-size: 13px; }
 .popup .row .ms { grid-column: 3; }
 .quick .empty { padding: 16px 8px; font-size: 13px; }
 
 .popup footer { display: flex; justify-content: space-between; padding: 6px 8px; border-top: 1px solid var(--line); }
 .popup footer button { min-height: 28px; padding: 4px 8px; border-color: transparent; background: none; font-size: 13px; }
-.popup footer button:hover { background: var(--hover); }
+.popup footer button:hover { background: var(--press); }

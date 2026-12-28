@@ -406,7 +406,8 @@ function main() {
     ses.webRequest.onBeforeRequest((d, cb) => cb({ cancel: !/^(app|devtools|data|blob):/.test(d.url) }))
   }
 
-  const background = () => (nativeTheme.shouldUseDarkColors ? '#171a20' : '#ffffff')
+  // Тот же цвет, что у левой части окна (--side в styles.css).
+  const background = () => (nativeTheme.shouldUseDarkColors ? '#171717' : '#f3f3f3')
   const webPreferences = () => ({
     preload: path.join(import.meta.dirname, '..', 'preload', 'index.cjs'),
     partition: 'ui', contextIsolation: true, sandbox: true, nodeIntegration: false, webSecurity: true, spellcheck: false, devTools: !app.isPackaged || testMode,
@@ -464,6 +465,7 @@ function main() {
       disconnect: () => controller.disconnect(),
       dismissAdvice: () => controller.dismissAdvice(),
       search: () => controller.search('quick'),
+      searchAndConnect: () => controller.searchAndConnect(),
       stopSearch: () => controller.stopSearch(),
       measureSpeed: () => controller.measureSpeed(),
       stopSpeed: () => controller.stopSpeed(),

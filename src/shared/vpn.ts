@@ -154,6 +154,8 @@ export interface Bridge {
   /** Предложение сменить сервер не нужно: какое-то время не напоминать. */
   dismissAdvice(): Promise<Reply>
   search(): Promise<Reply>
+  /** То же, но в конце сам переходит на лучший сервер, а если VPN выключен, включает его. */
+  searchAndConnect(): Promise<Reply>
   stopSearch(): Promise<Reply>
   /** Измеряет скорость: через текущий сервер, а если VPN выключен, то без него. */
   measureSpeed(): Promise<Reply>
@@ -184,5 +186,5 @@ export interface Bridge {
   quit(): Promise<Reply>
 }
 
-export const METHODS = ['state', 'importText', 'importClipboard', 'registerDevice', 'refresh', 'openProvider', 'forget', 'connect', 'disconnect', 'dismissAdvice', 'search', 'stopSearch', 'measureSpeed', 'stopSpeed', 'setPrefs', 'setRest', 'routeSites', 'routeApp', 'installedApps', 'chooseApp', 'reconnect', 'release', 'copyReport', 'installUpdate', 'chooseUpdate', 'checkUpdate', 'dismissUpdate', 'openWindow', 'closePopup', 'resizePopup', 'quit'] as const
+export const METHODS = ['state', 'importText', 'importClipboard', 'registerDevice', 'refresh', 'openProvider', 'forget', 'connect', 'disconnect', 'dismissAdvice', 'search', 'searchAndConnect', 'stopSearch', 'measureSpeed', 'stopSpeed', 'setPrefs', 'setRest', 'routeSites', 'routeApp', 'installedApps', 'chooseApp', 'reconnect', 'release', 'copyReport', 'installUpdate', 'chooseUpdate', 'checkUpdate', 'dismissUpdate', 'openWindow', 'closePopup', 'resizePopup', 'quit'] as const
 export const CHANNEL = (m: string) => `tonnel:${m}`

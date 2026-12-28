@@ -3,12 +3,13 @@ import { steadyWord } from '../shared/groups.ts'
 import { pingStats } from '../shared/live.ts'
 import { volume } from '../shared/plan.ts'
 import { megabits } from '../shared/live.ts'
+import { serverCountry } from '../shared/places.ts'
 import { nameList, splitSummary } from '../shared/split.ts'
 import type { AppState, ConnectionView, Ping, SpeedView, VpnMode } from '../shared/vpn.ts'
 import { Confirm } from './Confirm.tsx'
 import { History } from './History.tsx'
 import { Next } from './icons.tsx'
-import { Portal } from './Portal.tsx'
+import { homeLine, Planet } from './Planet.tsx'
 
 const country = new Intl.DisplayNames(['ru'], { type: 'region' })
 const clock = new Intl.DateTimeFormat('ru-RU', { hour: '2-digit', minute: '2-digit' })
@@ -64,10 +65,10 @@ export function Panel({ state, onConnect, onDisconnect, onSwitch, onDismissAdvic
   const ping = pingStats(c.pings)
   return (
     <section className={`panel phase-${scanning ? 'starting' : c.phase}`} aria-label="Подключение">
-      <Portal phase={scanning ? 'starting' : c.phase} />
+      <Planet phase={scanning ? 'starting' : c.phase} country={c.server && serverCountry(c.server.name, c.exit?.country ?? null)} />
       <div className="status" role="status">
         <h1>{scanning ? 'Выбираю сервер' : held ? 'VPN прервался' : TITLE[c.phase]}</h1>
-        <p>{c.server ? c.server.name : scanning ? 'Быстрая проверка всей подписки' : held ? 'Защита включена' : off ? 'Сайты видят ваш настоящий адрес' : 'Проверяю серверы'}</p>
+        <p>{c.server ? c.server.name : scanning ? 'Быстрая проверка всей подписки' : held ? 'Защита включена' : off ? homeLine() : 'Проверяю серверы'}</p>
       </div>
       {off && !scanning
         ? <button className="main go" disabled={!state.servers.length} onClick={() => onConnect()}>{held ? 'Подключить снова' : 'Подключить'}</button>
