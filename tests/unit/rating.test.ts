@@ -9,8 +9,12 @@ const word = (s: Sample[]) => steadiness(rate(s)!)?.text
 
 test('пока ответов мало или сервер молчит, оценки нет', () => {
   expect(rate(samples(calm(RATE_MIN - 1)))).toBeNull()
-  expect(rate(samples([...calm(30), null]))).toBeNull()
+  expect(rate(samples([...calm(30), null, null]))).toBeNull()
   expect(rate(samples(calm(RATE_MIN)))).toMatchObject({ ok: true, median: 81, failurePct: 0 })
+})
+
+test('один потерянный ответ сразу виден на графике, а сервер ещё не молчит', () => {
+  expect(rate(samples([...calm(30), null]))!.trail!.at(-1)).toEqual([1, null])
 })
 
 test('ровный остаётся ровным после одного скачка или одной второй попытки', () => {

@@ -223,8 +223,9 @@ try {
     await a.until(() => has(a, 'теряет запросы')); await sleep(6000)
     assert.equal(a.con().log.filter((l) => l.text.includes('теряет запросы')).length, 1, JSON.stringify(a.con().log)); assert.deepEqual(failed(a), [NL]); await a.c.shutdown()
   })
-  const five = async () => {
-    const a = await app(undefined, null, { adviceMs: 60_000 }); assert.deepEqual(await a.c.importText([...info.links, ...info.extra].join('\n')), { ok: true }); await a.c.connect(a.id(NL)); assert.equal(a.con().phase, 'on'); return a
+  const cores = async () => (await execOut("pgrep -u tester -f 'tonnel-[c]ore run'")).trim().split('\n').map(Number)
+  const five = async (mode: VpnMode = 'proxy') => {
+    const a = await app(undefined, null, { adviceMs: 60_000 }); assert.deepEqual(await a.c.importText([...info.links, ...info.extra].join('\n')), { ok: true }); await a.c.setPrefs({ mode }); await a.c.connect(a.id(NL)); assert.equal(a.con().phase, 'on'); return a
   }
   await test('сервер скачет: предлагаем ровный запасной, но сами не переключаемся', async () => {
     const a = await five(); await a.until(() => a.con().reserves.length === 4 && a.con().reserves.every((r) => r.ms !== null))
@@ -247,8 +248,25 @@ try {
     for (let i = 0; i < 3; i++) { const done = a.c.measureSpeed(); await world('/shake?i=0&on=1'); await done; await world('/shake?i=0&on=0'); assert.equal(a.c.state().speed!.stage, 'done') }
     await sleep(65_000); assert.equal(a.con().advice, null); assert.ok(a.con().pings.every((p) => (p.ms ?? 0) < 150), 'ответы во время замера попали в историю'); assert.equal(a.con().server!.name, NL); assert.deepEqual(failed(a), []); await a.c.shutdown()
   })
+  for (const mode of ['proxy', 'tun'] as const) await test(`${mode}: запасной замолчал, его место занял другой, связь не прерывалась`, async () => {
+    const a = await five(mode); const spare = () => a.con().reserves.map((r) => r.id), [main] = await cores()
+    await a.until(() => spare().length === 4 && a.con().reserves.every((r) => r.ms !== null)); const gone = a.id(DE), out = a.c.state().servers.find((x) => x.id !== a.id(NL) && !spare().includes(x.id))!.id; assert.ok(spare().includes(gone))
+    await world('/kill?i=1'); const t = Date.now(); await a.until(() => spare().includes(out), 60_000); console.log('   замена через', ((Date.now() - t) / 1000).toFixed(0), 'с')
+    assert.ok(Date.now() - t > 20_000, 'заменили слишком рано'); assert.equal(spare().length, 4); assert.ok(!spare().includes(gone)); assert.ok(has(a, 'Запасной «🇩🇪 Германия» не отвечает')); assert.deepEqual(failed(a), [])
+    await a.until(() => a.con().reserves.every((r) => r.ms !== null)); const now = await cores(); assert.ok(now.includes(main!), 'ядро подключения перезапущено'); assert.equal(now.length, 2); assert.equal(a.con().server!.name, NL); assert.equal(await (mode === 'tun' ? direct('site.test') : browser('https://site.test/')), S[0])
+    assert.equal(a.c.state().servers.find((x) => x.id === gone)!.quality!.ok, false, 'замолчавший показан хорошим')
+    // Новый запасной настоящий: на него можно переключиться, когда остальные пропали.
+    for (const i of [2, 3]) await world(`/kill?i=${i}`); await world('/kill?i=0'); await a.until(() => a.con().phase === 'on' && a.con().server!.name !== NL, 40_000); assert.ok(info.servers.slice(4).includes(await (mode === 'tun' ? direct('site.test') : browser('https://site.test/')))); await a.c.shutdown()
+  })
+  await test('запасной сильно скачет: заменён, включённый прежний', async () => {
+    const a = await five(); const spare = () => a.con().reserves.map((r) => r.id); await a.until(() => a.con().reserves.every((r) => r.ms !== null)); const gone = a.id(DE); assert.ok(spare().includes(gone))
+    await world('/shake?i=1&on=1'); await a.until(() => !spare().includes(gone), 200_000); assert.equal(spare().length, 4); assert.ok(has(a, 'сильно скачет')); assert.equal(a.con().server!.name, NL); assert.equal(await browser('https://site.test/'), S[0]); await a.c.shutdown()
+  })
+  await test('запасной замолчал, а заменить некем: остаётся на месте', async () => {
+    const a = await connect('proxy'); const was = a.con().reserves.map((r) => r.id); await world('/kill?i=1'); await sleep(40_000); assert.deepEqual(a.con().reserves.map((r) => r.id), was); assert.equal(a.con().server!.name, NL); assert.equal((await cores()).length, 1)
+    await world('/start?i=1'); await a.until(() => a.con().reserves.every((r) => r.ms !== null)); await a.c.shutdown()
+  })
   // После «Найти лучший» запасные другие, а ядро, через которое идёт трафик, то же самое.
-  const cores = async () => (await execOut("pgrep -u tester -f 'tonnel-[c]ore run'")).trim().split('\n').map(Number)
   const research = async (mode: VpnMode) => {
     const a = await app(); assert.deepEqual(await a.c.importText([...info.links, ...info.extra].join('\n')), { ok: true }); await a.c.setPrefs({ mode }); await a.c.connect(a.id(NL)); assert.equal(a.con().phase, 'on', JSON.stringify(a.con().error))
     const old = a.con().reserves.map((r) => r.id), [main] = await cores(); assert.equal(old.length, 4); const out = a.c.state().servers.find((x) => x.id !== a.id(NL) && !old.includes(x.id))!

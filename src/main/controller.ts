@@ -1,4 +1,5 @@
 import os from 'node:os'
+import { steadiness } from '../shared/groups.ts'
 import { trail } from '../shared/trail.ts'
 import { closed, opened, pruned, type HistoryEnd, type HistoryView, type HistoryWhy } from '../shared/history.ts'
 import { computeMetrics, exclusionReason, isSteady, LOSS_MS, screeningVerdict, stabilityScore } from '../shared/metrics.ts'
@@ -122,6 +123,12 @@ export class Controller {
         const x = this.#entries.has(id) ? this.#quality(this.#entries.get(id)!) : null
         return x?.ok && x.tier !== 'scan' ? x.median : null
       },
+      poor: (id) => {
+        const e = this.#entries.get(id)
+        const x = e && this.#quality(e)
+        return !!x && (!x.ok || this.#failed(e) || steadiness(x)?.level === 1)
+      },
+      searching: () => this.#search !== null || !!this.#preparing,
       onChange: () => this.#touch(),
       onFailure: (id) => this.#noteFailure(id),
       onServer: (server, how, end) => this.#noteServer(server.id, how, end),
@@ -597,8 +604,11 @@ export class Controller {
       await done
       const finished = runner.view().phase === 'finished'
       this.#collect(list, finished, kind)
-      // При смене сервера запасные и так выберутся заново.
-      if (finished && kind === 'quick' && !this.#moves) void this.#session.refreshReserves()
+      if (finished && kind === 'quick') {
+        this.#session.forgive()
+        // При смене сервера запасные и так выберутся заново.
+        if (!this.#moves) void this.#session.refreshReserves()
+      }
       return { ok: true }
     } catch {
       this.#searchNote = { text: 'Подбор не удался. Повторите', bad: true }
@@ -793,8 +803,9 @@ export class Controller {
       // Порядок строк во время проверки не меняем: щелчок по строке подключает, и она не должна убегать из-под курсора.
       const live = active ? this.#measured(e, now) : null
       // Включённый и запасные проверяются постоянно, и о них известно свежее, чем при подборе. На место в списке это не влияет.
-      const watched = active ? null : this.#session.rating(e.id)
-      const quality = live ?? (watched && { ...watched, score: null }) ?? old
+      const seen = active ? null : this.#session.rating(e.id)
+      const watched = seen && !(old && old.at > seen.at) ? { ...seen, score: null } : null
+      const quality = live ?? watched ?? old
       const st = e.state.status
       const testing = active && ['queued', 'connecting', 'screening', 'detail', 'detail-queued'].includes(st)
       const progress = st === 'connecting' ? 0 : st === 'screening' ? (e.state.screening?.probes.length ?? 0) / 3 : st === 'detail' && e.state.series ? e.state.series.probes.length / e.state.series.planned : null
