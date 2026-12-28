@@ -5,8 +5,13 @@ import type { Sample } from './advice.ts'
 
 /** Меньше ответов о ровности не говорят: один случайный скачок решал бы всё. */
 export const RATE_MIN = 20
-/** Судим по последним ответам: у включённого это полторы минуты, у запасных до десяти. */
+/** Судим по последним ответам: у включённого это полторы минуты, у запасных почти четыре. */
 const RATE_LAST = 45
+
+/** Один потерянный ответ — точка на графике, а два подряд значат, что сервер молчит. */
+export const SILENT_RUN = 2
+/** Сколько последних проверок подряд осталось без ответа. */
+export const lostInRow = (samples: Sample[]) => samples.length - 1 - samples.findLastIndex((s) => s.ms !== null)
 
 /**
  * Оценка по регулярным проверкам, той же мерой, что и при подборе. null, если ответов пока мало или сервер молчит.
@@ -14,7 +19,7 @@ const RATE_LAST = 45
  */
 export function rate(samples: Sample[]): QualityView | null {
   const list = samples.slice(-RATE_LAST)
-  if (list.length < RATE_MIN || list.at(-1)!.ms === null) return null
+  if (list.length < RATE_MIN || lostInRow(list) >= SILENT_RUN) return null
   const probes = list.map((s, i) => ({ seq: i + 1, at: s.t, ms: s.shaky ? null : s.ms, status: s.ms === null || s.shaky ? ('timeout' as const) : ('ok' as const), afterReconnect: false }))
   const m = computeMetrics(probes, probes.length, Infinity)
   if (m.median === null) return null
