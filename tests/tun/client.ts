@@ -255,6 +255,12 @@ try {
     const gone = a.id(DE); assert.ok(old.includes(gone)); await world('/kill?i=1'); await a.c.search(); await a.until(() => a.con().reserves.some((r) => r.id === out.id))
     return { a, main: main!, out, gone }
   }
+  await test('после подбора не подключаемся, если человек передумал', async () => {
+    const a = await app(); assert.deepEqual(await a.c.importText(info.links.join('\n')), { ok: true }); const going = () => a.until(() => a.c.state().search?.stage === 'final', 60_000)
+    let done = a.c.searchAndConnect(); await going(); await a.c.stopSearch(); await done; assert.equal(a.con().phase, 'off')
+    await a.c.connect(a.id(NL)); done = a.c.searchAndConnect(); await going(); await a.c.disconnect(); await done; assert.equal(a.con().phase, 'off'); assert.ok(a.c.state().searchNote!.bestId)
+    await a.c.connect(a.id(NL)); await world('/shake?i=0&on=1'); done = a.c.searchAndConnect(); await going(); await a.c.connect(a.id(DE)); await world('/shake?i=1&on=1'); await done; await sleep(1000); assert.equal(a.con().server!.name, DE); await a.c.shutdown()
+  })
   for (const mode of ['proxy', 'tun'] as const) {
     const see = () => (mode === 'tun' ? direct('site.test') : browser('https://site.test/'))
     await test(`${mode}: после подбора запасные новые, связь не прерывалась`, async () => {
@@ -265,6 +271,13 @@ try {
       const side = now.find((p) => p !== main)!; await a.c.search(); await sleep(1000); if (spare().includes(out.id)) assert.deepEqual((await cores()).sort(), now.sort())
       process.kill(side, 'SIGKILL'); await a.until(() => a.con().reserves.every((r) => r.ms !== null)); await sleep(1500); const after = await cores(); assert.ok(after.includes(main)); assert.equal(after.length, 2); assert.ok(!after.includes(side)); assert.equal(await see(), S[0])
       await a.c.connect(out.id); assert.equal(a.con().server!.id, out.id); assert.ok(info.servers.slice(4).includes(await see())); assert.equal((await cores()).length, 1, 'второе ядро больше не нужно'); await a.c.shutdown()
+    })
+    await test(`${mode}: «Найти лучший и подключиться» включает VPN, а потом меняет сервер`, async () => {
+      const a = await app(); assert.deepEqual(await a.c.importText(info.links.join('\n')), { ok: true }); await a.c.setPrefs({ mode })
+      const best = () => a.c.state().searchNote!.bestId!, now = () => a.con().server!.id
+      assert.deepEqual(await a.c.searchAndConnect(), { ok: true }); assert.equal(a.con().phase, 'on', JSON.stringify(a.con().error)); assert.equal(now(), best()); const first = now(); assert.ok(S.includes(await see()))
+      // Включённый стал скакать: подбор находит другой и сам на него переходит.
+      const at = info.servers.indexOf(await see()); await world(`/shake?i=${at}&on=1`); assert.deepEqual(await a.c.searchAndConnect(), { ok: true }); assert.notEqual(now(), first); assert.equal(now(), best()); assert.equal(a.con().phase, 'on'); assert.notEqual(await see(), info.servers[at]); await a.c.shutdown()
     })
     await test(`${mode}: сервер умер после подбора, переключились на нового запасного`, async () => {
       const { a } = await research(mode); for (const i of [2, 3]) await world(`/kill?i=${i}`); await world('/kill?i=0')

@@ -36,6 +36,8 @@ const byWord = (() => {
 // Длинные названия раньше, чтобы «Северная Корея» не стала просто Кореей.
 const WORD = new RegExp(`(?<!\\p{L})(?:${[...byWord.keys()].sort((a, b) => b.length - a.length).map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})(?!\\p{L})`, 'gu')
 
+export const countryByCode = (code: string): Country => ({ name: nameOf(code) ?? code, flag: flagOf(code) })
+
 /** Сервер с двумя флагами относится к обеим странам: какая из них выход, по названию не понять. */
 export function countriesOf(server: string): Country[] {
   let codes = [...server.matchAll(/[\u{1F1E6}-\u{1F1FF}]{2}/gu)].map((m) => [...m[0]].map((c) => String.fromCharCode(c.codePointAt(0)! - A + 65)).join('')).filter((c) => shown.of(c))

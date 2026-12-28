@@ -81,6 +81,8 @@ export class Controller {
   #preparing: 'scan' | 'quick' | null = null
   #searchNote: AppState['searchNote'] = null
   #cancelSearch = false
+  /** После подбора перейти на лучший сервер. Снимается, если человек тем временем отключился или выбрал сервер сам. */
+  #thenConnect = false
   /** Замер скорости и то, через какой сервер он шёл: после смены сервера прежние цифры ни о чём не говорят. */
   #speed: { view: SpeedView; via: string | null; stop: AbortController; done: Promise<void> } | null = null
   #history: HistoryRecord[]
@@ -408,6 +410,7 @@ export class Controller {
   // ───────────── подключение ─────────────
 
   connect(id: string | null, force = false): Promise<Reply> {
+    if (id) this.#thenConnect = false
     return this.#connect(id, force, id ? 'user' : 'best')
   }
 
@@ -446,6 +449,7 @@ export class Controller {
   }
 
   async disconnect(): Promise<Reply> {
+    this.#thenConnect = false
     await this.stopSpeed()
     await this.#session.disconnect()
     return { ok: true }
@@ -593,7 +597,8 @@ export class Controller {
       await done
       const finished = runner.view().phase === 'finished'
       this.#collect(list, finished, kind)
-      if (finished && kind === 'quick') void this.#session.refreshReserves()
+      // При смене сервера запасные и так выберутся заново.
+      if (finished && kind === 'quick' && !this.#moves) void this.#session.refreshReserves()
       return { ok: true }
     } catch {
       this.#searchNote = { text: 'Подбор не удался. Повторите', bad: true }
@@ -606,6 +611,21 @@ export class Controller {
       this.#preparing = null
       this.#touch()
     }
+  }
+
+  /** Подбор закончился, и дальше сервер сменится. */
+  get #moves() {
+    const best = this.#searchNote?.bestId
+    return this.#thenConnect && !!best && best !== this.#session.view().server?.id
+  }
+
+  async searchAndConnect(): Promise<Reply> {
+    if (this.#search || this.#preparing) return { ok: false, error: 'Подбор уже идёт' }
+    this.#thenConnect = true
+    const r = await this.search()
+    const best = this.#moves ? this.#searchNote!.bestId! : null
+    this.#thenConnect = false
+    return r.ok && best ? this.#connect(best, false, 'best') : r
   }
 
   async stopSearch(): Promise<Reply> {
@@ -702,7 +722,7 @@ export class Controller {
     else if (kind === 'quick') {
       const best = this.#ordered()[0]!
       const now = this.#session.view().server
-      this.#searchNote = { text: now && now.id !== best.id ? `Сейчас стабильнее всех «${best.name}»` : `Стабильнее всех «${best.name}»`, bad: false, bestId: best.id }
+      this.#searchNote = { text: now && now.id !== best.id && !this.#thenConnect ? `Сейчас стабильнее всех «${best.name}»` : `Стабильнее всех «${best.name}»`, bad: false, bestId: best.id }
     }
   }
 
