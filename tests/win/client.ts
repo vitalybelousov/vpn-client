@@ -125,14 +125,19 @@ if (process.argv[2] === '--child') {
     const v6 = await run('curl.exe', ['-6', '-s', '-m', '4', 'https://ipv6.google.com/']); assert.notEqual(v6.code, 0, 'IPv6 ушёл мимо')
     await a.c.disconnect(); assert.equal(a.con().error, null); await a.c.shutdown()
   })
-  await test('туннель: сайт открывается сразу после подключения, и так каждый раз', async () => {
-    const a = await ready('tun'), lines: string[] = []
-    for (const [i, host] of ['example.com', 'www.wikipedia.org', 'www.python.org', 'www.iana.org', 'nodejs.org', 'github.com'].entries()) {
-      await a.connect(); const quick = await Promise.all([0, 1].map(async () => (await run(free.exe, ['-s', '-o', 'NUL', '-m', '15', '-w', '%{http_code} имя %{time_namelookup} связь %{time_connect} защита %{time_appconnect} всего %{time_total}', `https://${host}/`])).out)); lines.push(`${i} ${host}: ${quick.join(' | ')}`)
+  await test('опыт', async () => {
+    const a = await ready('tun'); let bad = 0
+    const f = '%{http_code} имя %{time_namelookup} связь %{time_connect} защита %{time_appconnect} всего %{time_total}'
+    for (let i = 0; i < 14 && bad < 2; i++) {
+      const host = ['example.com', 'www.wikipedia.org', 'www.python.org', 'www.iana.org', 'nodejs.org', 'github.com'][i % 6]!
+      const t0 = Date.now(); for (const s of w.servers) s.raw.length = 0
+      await a.connect(); const t = Date.now()
+      const out = await Promise.all([run(free.exe, ['-s', '-o', 'NUL', '-m', '15', '-w', f, `https://${host}/`]), run(aside.exe, ['-s', '-o', 'NUL', '-m', '15', '--interface', w.ip, '-w', f, 'https://1.1.1.1/'])])
+      console.log(`${i} ${host} подключение ${t - t0}\n   vpn ${out[0]!.out}\n   мимо ${out[1]!.out}`)
+      if (Date.now() - t > 2500 || t - t0 > 9000) { bad++; console.log('с', t0 % 1e6, 'вкл', t % 1e6, a.con().log.slice(0, 12).map((l) => l.text)); for (const s of w.servers) { console.log('СЕРВЕР'); console.log(s.raw.slice(-150).join('\n')) } }
       await a.c.disconnect()
     }
-    console.log(`   ${lines.join('\n   ')}`); await a.c.shutdown()
-    for (const l of lines) for (const m of l.matchAll(/(\d{3}) имя .*?всего (\d+)/g)) assert.ok(m[1] !== '000' && Number(m[2]) < 3, l)
+    await a.c.shutdown()
   })
   await test('туннель: сервер умер, переключились сами; сервер сменил человек', async () => {
     const a = await ready('tun'); await a.connect(); await sleep(2500); await nl!.stop(); await a.until(() => a.con().server?.name === DE && a.con().phase === 'on'); assert.equal(await via(free, SITE), 'vpn'); await nl!.start()

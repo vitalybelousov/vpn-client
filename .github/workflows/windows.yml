@@ -20,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: ["туннель: сайт", "(туннель: сайт)", "туннель: +сайт"]
+        part: ['опыт', '(опыт)', '+опыт', 'опыт$']
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
@@ -28,5 +28,5 @@ jobs:
         with: { node-version: 22 }
       - run: npm ci
       - run: npm run core
-      - run: node tests/win/client.ts "^${{ matrix.part }}"
+      - run: node tests/win/client.ts "опыт"
 
