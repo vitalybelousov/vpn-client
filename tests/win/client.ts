@@ -2,7 +2,7 @@
 // Меняет сетевые настройки компьютера, поэтому только на одноразовой машине: node tests/win/client.ts [часть названия]
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { Controller } from '../../src/main/controller.ts'
@@ -39,7 +39,7 @@ if (process.argv[2] === '--child') {
   const links = w.servers.map((s) => s.link).join('\n')
   const safe = program('Защищённая'), free = program('Обычная'), aside = program('Мимо')
   const settings = async () => { const { raw } = await readProxy(); return raw }
-  const once = () => ps(`(Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce').Tonnel`)
+  const once = () => ps(`(Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce' -EA 0).Tonnel`)
   const tuns = () => Object.keys(os.networkInterfaces()).filter((n) => n.startsWith('tonnel'))
   const wait = async (what: string, f: () => boolean | Promise<boolean>, ms = 20_000) => { const t = Date.now(); while (!(await f())) { if (Date.now() - t > ms) throw new Error(`Не дождались: ${what}`); await sleep(150) } return Date.now() - t }
   /** Прошёл ли запрос через наш сервер. null: не дошёл вовсе. */
@@ -107,11 +107,18 @@ if (process.argv[2] === '--child') {
 
   await test('туннель: сайты и DNS идут через VPN, выбранные сайты и программы мимо', async () => {
     const a = await ready('tun'); assert.deepEqual(await a.c.routeApp(aside.exe, 'direct'), { ok: true }); assert.deepEqual(await a.c.routeSites('example.org', 'direct'), { ok: true })
+    // Пакеты на порт DNS смотрим прямо на сетевой карте: мимо туннеля не должен уйти ни один. Обмен внутри самого туннеля не в счёт.
+    const dns = async (f: () => Promise<void>) => {
+      await run('pktmon.exe', ['filter', 'remove']); await run('pktmon.exe', ['filter', 'add', 'dns', '-p', '53']); await run('pktmon.exe', ['start', '--capture', '--comp', 'nics', '--file-name', `${LAB}\\dns.etl`])
+      try { await f() } finally { await run('pktmon.exe', ['stop']) }
+      await run('pktmon.exe', ['etl2txt', `${LAB}\\dns.etl`, '--out', `${LAB}\\dns.txt`])
+      return readFileSync(`${LAB}\\dns.txt`, 'utf8').split('\n').filter((l) => /\.53(:| >)/.test(l) && !/\b172\.19\.0\.\d/.test(l))
+    }
+    const lookup = (name: string) => ps(`(Resolve-DnsName -Type A -DnsOnly ${name}).Count`)
+    assert.ok((await dns(async () => void (await lookup('www.iana.org')))).length, 'перехват не видит даже обычных запросов')
     const t = Date.now(); await a.connect(); console.log(`   подключение за ${((Date.now() - t) / 1000).toFixed(1)} с`)
-    // Пакеты на порты DNS смотрим прямо на сетевой карте: мимо туннеля не должен уйти ни один.
-    await run('pktmon.exe', ['filter', 'remove']); await run('pktmon.exe', ['filter', 'add', 'dns', '-p', '53']); await run('pktmon.exe', ['start', '--capture', '--comp', 'nics', '--file-name', `${LAB}\\dns.etl`])
-    assert.equal(await via(free, SITE), 'vpn'); assert.equal(await via(free, OTHER), 'vpn'); assert.ok((await ps(`(Resolve-DnsName -Type A -DnsOnly www.python.org).Count`)) !== '')
-    await run('pktmon.exe', ['stop']); await run('pktmon.exe', ['etl2txt', `${LAB}\\dns.etl`, '--out', `${LAB}\\dns.txt`]); const leaked = await ps(`@(Select-String -Path '${LAB}\\dns.txt' -Pattern '\\.53:|\\.53 >').Count`); console.log(`   пакетов DNS мимо туннеля: ${leaked}`); if (leaked !== '0') console.log((await ps(`Select-String -Path '${LAB}\\dns.txt' -Pattern '\.53:|\.53 >' | Select-Object -First 20 | ForEach-Object { $_.Line }`))); assert.equal(leaked, '0')
+    const leaked = await dns(async () => { assert.equal(await via(free, SITE), 'vpn'); assert.equal(await via(free, OTHER), 'vpn'); assert.notEqual(await lookup('www.python.org'), '') })
+    assert.deepEqual(leaked, [], 'DNS ушёл мимо туннеля')
     assert.equal(await via(aside, OTHER), 'direct', 'программа «без VPN»'); assert.equal(await via(free, 'https://example.org/'), 'direct', 'сайт «без VPN»')
     const v6 = await run('curl.exe', ['-6', '-s', '-m', '4', 'https://ipv6.google.com/']); assert.notEqual(v6.code, 0, 'IPv6 ушёл мимо')
     await a.c.disconnect(); assert.equal(a.con().error, null); await a.c.shutdown()

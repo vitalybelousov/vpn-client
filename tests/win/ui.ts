@@ -25,13 +25,16 @@ const shot = async (n: string, dark = false) => { await page.emulateMedia({ colo
 const has = (sel: string, text: string, timeout = 60_000) => page.waitForFunction(([s, t]) => document.querySelector(s!)?.textContent?.includes(t!), [sel, text], { timeout })
 try {
   await page.waitForSelector('.welcome'); await shot('0-начало'); await screen('экран-начало')
-  await page.fill('#source', w.servers.map((s) => s.link).join(' ')); await page.keyboard.press('Enter'); await page.waitForSelector('.row'); await shot('1-выключено'); step('серверы добавлены')
+  await page.fill('#source', Buffer.from(w.servers.map((s) => s.link).join('\n')).toString('base64')); await page.keyboard.press('Enter'); await page.waitForFunction(() => document.querySelectorAll('.row').length === 2); await shot('1-выключено'); step('серверы добавлены')
   await page.click('.main'); await has('.status', 'Подключено'); await has('.status', 'Сайты видят вас из').catch(() => {}); await sleep(6000); await shot('2-подключено'); await shot('2-подключено-тёмная', true); await screen('экран-подключено'); step('подключение одной кнопкой')
   const pop = ui.browser.contexts().flatMap((c) => c.pages()).find((p) => p.url().endsWith('/popup.html'))!
   assert.ok(pop, 'окошко не создано')
+  // То же сообщение Windows присылает приложению, когда щёлкают по значку у часов.
+  const click = () => ps(`Add-Type -Namespace T -Name W -MemberDefinition '[DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string c, string n); [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);'; $h=[T.W]::FindWindow('Electron_NotifyIconHostWindow',$null); if ($h -eq 0) { 'нет значка' } else { 1..5 | ForEach-Object { [void][T.W]::PostMessage($h,0x8001,$_,0x201) } }`)
+  assert.equal(await click(), ''); await sleep(1500); await screen('экран-окошко'); assert.match(await pop.locator('body').innerText(), /Подключено[\s\S]*Отключить/); assert.equal(await pop.evaluate(() => document.visibilityState), 'visible', 'окошко не открылось'); step('щелчок по значку открывает окошко')
   await page.click('.main'); await has('.status', 'VPN выключен')
   await page.click('text=Весь трафик и игры'); await page.click('.main'); await has('.status', 'Подключено'); step('весь трафик включается')
-  await page.click('text=Что идёт через VPN'); await page.waitForFunction(() => document.querySelectorAll('.rules.apps li').length > 3, null, { timeout: 60_000 }); await sleep(500); await shot('3-программы'); console.log('   программы:', (await page.locator('.rules.apps .name').allInnerTexts()).join(', ').slice(0, 1500)); assert.ok(await page.locator('.rules.apps img').count(), 'значков нет'); step('программы со значками в списке')
+  await page.click('dd button:has-text("весь трафик")'); await page.waitForFunction(() => document.querySelectorAll('.rules.apps li').length > 3, null, { timeout: 60_000 }); await sleep(500); await shot('3-программы'); console.log('   программы:', (await page.locator('.rules.apps .name').allInnerTexts()).join(', ').slice(0, 1500)); assert.ok(await page.locator('.rules.apps img').count(), 'значков нет'); step('программы со значками в списке')
   await page.keyboard.press('Escape'); await page.click('.main'); await has('.status', 'VPN выключен'); await page.click('[aria-label="Настройки"]').catch(() => {}); await sleep(300); await shot('4-настройки')
   assert.deepEqual(errors, [])
   await ui.quit(); step('приложение закрылось')
