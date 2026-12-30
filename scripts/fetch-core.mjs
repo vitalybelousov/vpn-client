@@ -71,6 +71,8 @@ async function fetchTarget(key) {
   writeFileSync(out, unzipEntry(zip, target.entry))
   chmodSync(out, 0o755)
   writeFileSync(path.join(outDir, 'LICENSE-Xray-core.txt'), unzipEntry(zip, 'LICENSE'))
+  // Драйвер туннеля для Windows лежит в том же архиве, и сумма архива уже проверена.
+  for (const name of target.extra ?? []) writeFileSync(path.join(outDir, name.startsWith('LICENSE') ? `${name}.txt` : name), unzipEntry(zip, name))
   console.log(`Ядро ${manifest.name} ${manifest.version} · ${key} · контрольная сумма верна`)
 }
 

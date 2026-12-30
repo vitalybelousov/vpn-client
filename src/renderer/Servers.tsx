@@ -84,7 +84,7 @@ export function Servers({ state, onPick, onSearch, onSearchAndConnect, onStopSea
       <Plan src={src} />
       {state.update && <Update u={state.update} vpnOn={state.connection.phase !== 'off'} mode={state.prefs.mode} onInstall={onUpdate} onDismiss={onDismissUpdate} />}
       {src.error && <p className="note bad">Подписка не обновилась: {src.error}. Работаю со старым списком.</p>}
-      {!src.saved && <p className="note bad">macOS не дала сохранить подписку. После закрытия приложения её придётся добавить снова.</p>}
+      {!src.saved && <p className="note bad">{state.os === 'win' ? 'Windows' : 'macOS'} не дала сохранить подписку. После закрытия приложения её придётся добавить снова.</p>}
 
       <div className="bar">
         <label className="find"><Search /><input type="search" placeholder="Найти" aria-label="Найти сервер" value={query} onChange={(e) => setQuery(e.target.value)} /></label>
@@ -95,7 +95,7 @@ export function Servers({ state, onPick, onSearch, onSearchAndConnect, onStopSea
           </select>
         )}
         <Steady servers={state.servers} levels={levels} disabled={s !== null} onChange={setLevels} />
-        {s ? <button onClick={onStopSearch}>Остановить</button> : <Find off={activeId === null} tun={state.prefs.mode === 'tun'} onSearch={onSearch} onSearchAndConnect={onSearchAndConnect} />}
+        {s ? <button onClick={onStopSearch}>Остановить</button> : <Find off={activeId === null} ask={state.prefs.mode !== 'tun' ? '' : state.os === 'win' ? '. Windows спросит разрешение' : '. macOS спросит пароль'} onSearch={onSearch} onSearchAndConnect={onSearchAndConnect} />}
       </div>
       {s ? (
         <div className="progress" role="status">
@@ -170,7 +170,7 @@ function useMenu() {
   return { open, setOpen, ref }
 }
 
-function Find({ off, tun, onSearch, onSearchAndConnect }: { off: boolean; tun: boolean; onSearch(): void; onSearchAndConnect(): void }) {
+function Find({ off, ask, onSearch, onSearchAndConnect }: { off: boolean; ask: string; onSearch(): void; onSearchAndConnect(): void }) {
   const { open, setOpen, ref } = useMenu()
   return (
     <div className="best" ref={ref}>
@@ -178,7 +178,7 @@ function Find({ off, tun, onSearch, onSearchAndConnect }: { off: boolean; tun: b
       <button className="primary more" aria-label="Ещё" aria-expanded={open} onClick={() => setOpen(!open)}><More /></button>
       {open && (
         <div className="menu">
-          <button onClick={onSearchAndConnect}><b>Найти лучший и подключиться</b><small>{off ? `VPN включится сам, когда проверка закончится${tun ? '. macOS спросит пароль' : ''}` : 'Когда проверка закончится, сервер сменится сам. Связь прервётся на пару секунд'}</small></button>
+          <button onClick={onSearchAndConnect}><b>Найти лучший и подключиться</b><small>{off ? `VPN включится сам, когда проверка закончится${ask}` : 'Когда проверка закончится, сервер сменится сам. Связь прервётся на пару секунд'}</small></button>
         </div>
       )}
     </div>

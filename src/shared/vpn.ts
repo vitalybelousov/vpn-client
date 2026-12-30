@@ -121,6 +121,7 @@ export interface UpdateView {
 
 export interface AppState {
   version: string
+  os: 'mac' | 'win'
   testMode: boolean
   source: { name: string; updatedAt: number; canRefresh: boolean; total: number; skipped: number; busy: boolean; /** Последнее обновление не удалось. */ error: string | null; saved: boolean; plan: PlanView | null; /** Какую страницу провайдера можно открыть. */ link: 'site' | 'support' | null } | null
   locked: boolean

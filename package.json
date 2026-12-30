@@ -42,6 +42,7 @@
     "dev": "npm run core && npm run build && electron .",
     "typecheck": "tsc -p .",
     "test": "vitest run",
+    "dist:win": "node scripts/fetch-core.mjs win32-x64 && npm run build && electron-builder --win nsis --x64",
     "dist:mac": "node scripts/fetch-core.mjs darwin-arm64 && rcodesign sign --binary-identifier tonnel-core vendor/core/darwin-arm64/tonnel-core && npm run build && electron-builder --mac dir --arm64 && node scripts/mac-cross-dmg.mjs"
   }
 }

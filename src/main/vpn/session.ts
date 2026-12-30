@@ -7,14 +7,11 @@ import { guarded, type Split } from '../../shared/split.ts'
 import type { HistoryEnd } from '../../shared/history.ts'
 import type { ConnectionView, LogEntry, Ping, QualityView, Traffic, VpnMode, VpnPhase } from '../../shared/vpn.ts'
 import { CoreProcess, reservePorts, type Outbound, type RouteAccess } from '../core/coreProcess.ts'
-import { processesOf, usesWebKit, WEBKIT } from '../mac/apps.ts'
 import type { Guard } from '../mac/guard.ts'
-import { barrierUp, type Hold } from '../mac/hold.ts'
-import {
-  currentDns, defaultInterface, dnsScripts, findOtherVpn, hasGlobalIpv6, interfaceTo, listServices, proxyApplyScript, proxyRestoreScript, readProxy, servicesWithTunnelDns,
-} from '../mac/network.ts'
-import { MacError, run } from '../mac/shell.ts'
-import { releaseScript, runAsAdmin, startTun, tunIsUp, type TunHandle } from '../mac/tun.ts'
+import type { Hold } from '../mac/hold.ts'
+import { SystemError } from '../mac/shell.ts'
+import { tunIsUp, type TunHandle } from '../mac/tun.ts'
+import { sys } from '../system.ts'
 import type { Endpoint } from '../probe/tunnel.ts'
 import { ADVICE_MS, advise, health, troubleOf, type Advice } from './advice.ts'
 import { bindOutbound, buildProbeConfig, buildTunnelConfig, DIRECT_ID, directOutbound, hostNames, STATS_ID, statsOutbound, UPSTREAM_DNS, type LocalPorts, type ProcessRules, type TunnelPlan } from './config.ts'
@@ -34,6 +31,8 @@ export interface SessionDeps {
   coreBinary: string
   /** Сумма ядра, записанная при сборке. null при запуске из исходников. */
   coreSha256: string | null
+  /** То же для драйвера туннеля в Windows. */
+  driverSha256?: string | null | undefined
   guard: Guard
   hold: Hold
   /** Все серверы, лучшие впереди. */
@@ -107,6 +106,10 @@ export class SessionError extends Error {
 export class Session {
   #d: SessionDeps
   #phase: VpnPhase = 'off'
+  /** Файл ядра. В Windows у туннеля своя копия, и пока он стоит, работаем с ней. */
+  get #binary() {
+    return this.#tun?.core ?? this.#d.coreBinary
+  }
   #mode: VpnMode = 'proxy'
   #error: ConnectionView['error'] = null
   #since: number | null = null
@@ -252,9 +255,8 @@ export class Session {
   async #processes(): Promise<ProcessRules> {
     const { split } = this.#d.settings()
     const guard = guarded(split)
-    const of = (list: typeof guard) => list.flatMap((a) => processesOf(a)).sort()
-    const web = await Promise.all(guard.map((a) => usesWebKit(a.path)))
-    return { vpn: of(split.apps.filter((a) => a.route === 'vpn' && !a.guard)), direct: of(split.apps.filter((a) => a.route === 'direct')), guard: of(guard), shared: web.includes(true) ? [WEBKIT] : [] }
+    const of = async (list: typeof guard) => (await Promise.all(list.map((a) => sys.processesOf(a)))).flat().sort()
+    return { vpn: await of(split.apps.filter((a) => a.route === 'vpn' && !a.guard)), direct: await of(split.apps.filter((a) => a.route === 'direct')), guard: await of(guard), shared: await sys.sharedProcesses(guard) }
   }
 
   // ───────────── защита без VPN ─────────────
@@ -265,7 +267,7 @@ export class Session {
 
   /** Смотрит, не осталась ли защита от прерванного подключения. Вызывается, только когда VPN выключен. */
   async checkHold(): Promise<void> {
-    const held = (await barrierUp()) ? this.#d.hold.read().apps : null
+    const held = (await sys.barrierUp()) ? this.#d.hold.read().apps : null
     if (this.#tun) return
     const changed = JSON.stringify(held) !== JSON.stringify(this.#held)
     this.#held = held
@@ -282,7 +284,7 @@ export class Session {
   /** Стоят ли запасные маршруты. Без них падение туннеля открыло бы путь мимо VPN, и об этом нужно сказать. */
   async #checkBarrier() {
     if (!this.#guarded.length) return
-    const bad = !(await barrierUp())
+    const bad = !(await sys.barrierUp())
     if (bad && !this.#unprotected) {
       this.#note('Защита программ не включилась: при сбое VPN они могут выйти в интернет напрямую', 'bad')
       this.#d.notify('Защита программ не включилась. Переподключитесь')
@@ -297,13 +299,13 @@ export class Session {
       this.#d.hold.stop()
       const gone = async () => {
         for (let i = 0; i < 20; i++) {
-          if (!(await barrierUp())) return true
+          if (!(await sys.barrierUp())) return true
           await new Promise((r) => setTimeout(r, 300))
         }
         return false
       }
       // Тот, кто держал защиту, мог сам исчезнуть. Тогда её снимает администратор.
-      if (!(await gone())) await runAsAdmin(releaseScript(), undefined, 'Чтобы снять защиту и вернуть интернет, macOS просит пароль администратора.').catch(() => {})
+      if (!(await gone())) await sys.runAsAdmin(sys.releaseScript(), undefined, sys.text.release).catch(() => {})
       await this.checkHold()
       if (!this.#held) this.#note('Защита снята, программы выходят в интернет без VPN', 'warn')
       return !this.#held
@@ -360,7 +362,7 @@ export class Session {
         this.#active = null
         this.#reserves = []
         if (!stopped) {
-          const known = e instanceof SessionError || e instanceof MacError
+          const known = e instanceof SessionError || e instanceof SystemError
           this.#error = { text: known ? e.message : 'Не удалось подключиться', canForce: e instanceof SessionError && e.canForce }
           this.#note(this.#error.text, 'bad')
         }
@@ -376,18 +378,18 @@ export class Session {
 
   async #connect(mode: VpnMode, preferId: string | null, force: boolean) {
     // Сначала только читаем. В системе ничего не меняется, пока сервер не ответил.
-    const services = await listServices()
-    if (!services.length) throw new SessionError('В macOS нет ни одного включённого сетевого подключения')
-    const before = await Promise.all(services.map(readProxy))
-    const other = await findOtherVpn(before, this.#held ? this.#d.hold.read().tunnels : [])
+    const services = await sys.listServices()
+    if (!services.length) throw new SessionError(sys.text.noNetwork)
+    const before = await Promise.all(services.map((s) => sys.readProxy(s)))
+    const other = await sys.findOtherVpn(before, this.#held ? this.#d.hold.read().tunnels : [])
     if (other && !(force && mode === 'proxy')) {
       throw Object.assign(new SessionError('Сейчас включён другой VPN. Отключите его, например в Happ, и повторите'), { canForce: mode === 'proxy' })
     }
-    this.#iface = await defaultInterface()
+    this.#iface = await sys.defaultInterface()
     if (!this.#iface) throw new SessionError('Нет интернета. Проверьте Wi‑Fi или кабель')
     this.#network = signature()
     this.#address = addressOf(this.#iface)
-    this.#localDns = mode === 'tun' ? await currentDns() : []
+    this.#localDns = mode === 'tun' ? await sys.currentDns() : []
 
     const [port] = await reservePorts(1)
     this.#ports = mode === 'proxy' ? { http: port! } : { link: { port: port!, ids: { rest: randomUUID(), vpn: randomUUID(), direct: randomUUID(), guard: randomUUID() } } }
@@ -409,25 +411,26 @@ export class Session {
     if (prefer && found !== prefer) this.#note(`«${prefer.name}» не отвечает, выбран «${found.name}»`, 'warn')
 
     if (mode === 'proxy') {
-      this.#d.guard.arm(await proxyRestoreScript(before))
+      this.#d.guard.arm(await sys.proxyRestoreScript(before, port!))
       this.#d.guard.notePids(this.#core!.pid)
       this.#check()
-      await run('/bin/sh', ['-c', proxyApplyScript(services, port!)], 30_000)
-      const now = await readProxy(services[0]!)
-      if (!now.proxies.secureweb.enabled || now.proxies.secureweb.port !== port) throw new MacError('macOS не разрешила изменить настройки прокси. Войдите под администратором или выберите режим «Весь трафик»')
+      await sys.applyScript(sys.proxyApplyScript(services, port!, this.#d.guard.file))
+      const now = await sys.readProxy(services[0]!)
+      if (!now.proxies.secureweb.enabled || now.proxies.secureweb.port !== port) throw new SystemError(sys.text.proxyDenied)
       return
     }
 
-    const dnsPlan = await dnsScripts(services)
+    const dnsPlan = await sys.dnsScripts(services)
     this.#d.guard.arm(dnsPlan.restore)
     this.#d.guard.notePids(this.#core!.pid)
     this.#check()
     const names = guarded(this.#d.settings().split).map((a) => a.name)
     this.#tunApps = this.#appRules()
     const apps = await this.#processes()
-    this.#tun = await startTun({ signal: this.#abort.signal, core: this.#d.coreBinary, sha256: this.#d.coreSha256, dir: this.#d.guard.dir, link: this.#ports.link!, ipv6: hasGlobalIpv6(), apps, dns: dnsPlan, hold: this.#d.hold, takeover: this.#held !== null, names })
+    this.#tun = await sys.startTun({ signal: this.#abort.signal, core: this.#d.coreBinary, sha256: this.#d.coreSha256, driverSha256: this.#d.driverSha256 ?? null, dir: this.#d.guard.dir, link: this.#ports.link!, ipv6: sys.hasGlobalIpv6(), apps, dns: dnsPlan, hold: this.#d.hold, takeover: this.#held !== null, names })
     this.#guarded = names
     this.#check()
+    if (this.#tun.core) await this.#relaunch()
     if (!(await this.#systemWorks())) throw new SessionError(this.#held ? 'Туннель включился, но сайты через него не открываются. Защита осталась включённой' : 'Туннель включился, но сайты через него не открываются. Прежние настройки возвращены')
     await this.#checkBarrier()
     this.#held = null
@@ -446,7 +449,7 @@ export class Session {
         req.on('timeout', () => req.destroy())
         req.on('error', () => resolve(false))
       })
-      if (ok && (await interfaceTo('1.1.1.1')) === this.#tun?.name) return true
+      if (ok && (await sys.interfaceTo('1.1.1.1')) === this.#tun?.name) return true
       await sleep(700, this.#abort.signal)
     }
     return false
@@ -512,7 +515,7 @@ export class Session {
     const routes = [active, ...reserves].map((c) => ({ id: c.id, outbound: bindOutbound(c.outbound, iface) }))
     routes.push({ id: DIRECT_ID, outbound: directOutbound(iface) }, { id: STATS_ID, outbound: statsOutbound() })
     for (let attempt = 0; ; attempt++) {
-      const core = new CoreProcess(this.#d.coreBinary, (entries) => buildTunnelConfig(entries, plan), this.mainPorts)
+      const core = new CoreProcess(this.#binary, (entries) => buildTunnelConfig(entries, plan), this.mainPorts)
       try {
         await core.start(routes)
         this.#core = core
@@ -587,7 +590,7 @@ export class Session {
     const kept = new Map(next.flatMap((c) => (home(c) && this.#watches.has(c.id) ? [[c.id, home(c)!] as const] : [])))
     const own = next.filter((c) => !main.serves(route(c)))
     if (own.some((c) => !home(c))) {
-      const core = new CoreProcess(this.#d.coreBinary, buildProbeConfig(iface, this.#hosts), this.mainPorts)
+      const core = new CoreProcess(this.#binary, buildProbeConfig(iface, this.#hosts), this.mainPorts)
       try {
         await core.start(own.map(route))
       } catch {
@@ -694,7 +697,7 @@ export class Session {
     if (this.#ports.link) await this.#resolve(list)
     if (run.aborted) return []
     const iface = this.#ports.link ? this.#iface : null
-    const core = (this.#trial = new CoreProcess(this.#d.coreBinary, buildProbeConfig(iface, this.#hosts), this.mainPorts))
+    const core = (this.#trial = new CoreProcess(this.#binary, buildProbeConfig(iface, this.#hosts), this.mainPorts))
     const stop = new AbortController()
     try {
       await core.start(list.map((c) => ({ id: c.id, outbound: bindOutbound(c.outbound, iface) })))
@@ -959,7 +962,7 @@ export class Session {
 
   async #networkChanged() {
     await sleep(800, this.#abort.signal)
-    const iface = await defaultInterface()
+    const iface = await sys.defaultInterface()
     // Адрес уже есть, а пути в интернет ещё нет: он появится без новых примет, поэтому посмотрим ещё раз.
     this.#network = iface ? signature() : UNKNOWN_NETWORK
     if (!iface) {
@@ -975,7 +978,7 @@ export class Session {
       if (this.#abort.signal.aborted || !this.connected) return
       this.#address = addressOf(iface)
       this.#iface = iface
-      if (this.#ports.link) this.#localDns = await currentDns()
+      if (this.#ports.link) this.#localDns = await sys.currentDns()
       this.#note('Сеть изменилась, подключение обновлено')
       await this.#relaunch()
       await this.#checkBarrier()
@@ -1058,7 +1061,7 @@ export class Session {
     if (!this.connected) return Promise.resolve()
     return this.#exclusive(async () => {
       if (!this.connected) return
-      const iface = await defaultInterface()
+      const iface = await sys.defaultInterface()
       this.#iface = iface ?? this.#iface
       this.#network = iface ? signature() : UNKNOWN_NETWORK
       this.#address = addressOf(this.#iface)
@@ -1078,7 +1081,7 @@ export class Session {
       if (this.#phase === 'off') return
       const clean = await this.#teardown(keepGuard)
       await this.checkHold()
-      this.#finish(clean ? null : 'Не удалось вернуть сетевые настройки. Откройте «Системные настройки» → «Сеть» и проверьте прокси и DNS')
+      this.#finish(clean ? null : sys.text.notRestored)
       this.#note('Отключено')
     })
   }
@@ -1105,7 +1108,7 @@ export class Session {
       this.#tun = null
       this.#guarded = []
       this.#unprotected = false
-      restored = clean && (await servicesWithTunnelDns().catch(() => ['?'])).length === 0
+      restored = clean && (await sys.servicesWithTunnelDns().catch(() => ['?'])).length === 0
     }
     clean = (await this.#d.guard.disarm(restored)) && clean
     const core = this.#core
@@ -1125,7 +1128,7 @@ const addressOf = (iface: string | null) => (iface ? (os.networkInterfaces()[ifa
 
 function signature(): string {
   const list = Object.entries(os.networkInterfaces()).flatMap(([name, l]) =>
-    /^(utun|awdl|llw|lo)/.test(name) ? [] : (l ?? []).filter((a) => !a.internal && a.family === 'IPv4' && !a.address.startsWith('169.254')).map((a) => `${name}|${a.address}`),
+    /^(utun|awdl|llw|lo|tonnel\d)/.test(name) ? [] : (l ?? []).filter((a) => !a.internal && a.family === 'IPv4' && !a.address.startsWith('169.254')).map((a) => `${name}|${a.address}`),
   )
   return list.sort().join(',')
 }

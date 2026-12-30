@@ -50,6 +50,23 @@ mac:
     - from: vendor/core/darwin-arm64
       to: core
   artifactName: Tonnel-${version}-arm64.${ext}
+win:
+  icon: build/icon.png
+  # Платного сертификата нет, поэтому Windows покажет предупреждение о неизвестном издателе.
+  target:
+    - { target: nsis, arch: [x64] }
+  extraResources:
+    - from: vendor/core/win32-x64
+      to: core
+nsis:
+  oneClick: true
+  # Только для текущего пользователя: права администратора при установке не нужны.
+  perMachine: false
+  language: '1049'
+  installerLanguages: [ru_RU]
+  shortcutName: Тоннель
+  artifactName: Tonnel-${version}-Windows.${ext}
+  differentialPackage: false
 linux:
   icon: build/icon.png
   category: Utility

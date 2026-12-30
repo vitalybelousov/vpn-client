@@ -24,7 +24,7 @@ export function SplitSettings({ state, api, act, onReconnect }: Props) {
       </fieldset>
       {nothingChosen(split, mode) && <p className="note bad">Пока через VPN не пойдёт ничего. Добавьте ниже сайт{mode === 'tun' ? ' или программу' : ''}.</p>}
       {state.connection.appsOutdated && (
-        <div className="note"><span>Выбор программ подействует после переподключения. macOS снова спросит пароль.</span><button className="primary" onClick={onReconnect}>Переподключить</button></div>
+        <div className="note"><span>Выбор программ подействует после переподключения. {state.os === 'win' ? 'Windows снова спросит разрешение.' : 'macOS снова спросит пароль.'}</span><button className="primary" onClick={onReconnect}>Переподключить</button></div>
       )}
       <Sites state={state} api={api} act={act} />
       <label className="toggle"><input type="checkbox" role="switch" checked={russianDirect} onChange={(e) => act(api.setPrefs({ russianDirect: e.target.checked }))} /><span><b>Российские сайты без VPN</b><small>Адреса .ru, .рф, .su, ВКонтакте и Яндекс: банкам и госуслугам часто нужен российский адрес.</small></span></label>
@@ -104,7 +104,7 @@ function Apps({ state, api, act }: Omit<Props, 'onReconnect'>) {
       </div>
       {safari && <p className="dim">Правило для Safari действует и на другие программы, которые показывают сайты средствами macOS, например «Почту».</p>}
       {safe.length > 0
-        ? <p className="dim">{nameList(safe.map((a) => a.name))}: только через VPN. Если VPN прервётся, интернета здесь не будет, пока вы не подключитесь снова или не снимете защиту. С некоторыми программами закроется и Safari.</p>
+        ? <p className="dim">{nameList(safe.map((a) => a.name))}: только через VPN. Если VPN прервётся, интернета здесь не будет, пока вы не подключитесь снова или не снимете защиту. {state.os === 'win' ? 'С некоторыми закроются и другие программы, которые показывают сайты средствами Windows.' : 'С некоторыми программами закроется и Safari.'}</p>
         : <p className="dim">Выберите «Только через VPN», чтобы программа не показала ваш настоящий адрес, если VPN прервётся.</p>}
       <ul className="rules apps">
         {list.map((a) => (

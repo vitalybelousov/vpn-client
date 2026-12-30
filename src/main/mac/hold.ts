@@ -36,7 +36,7 @@ export class Hold {
     try {
       const d = JSON.parse(readFileSync(this.#record(), 'utf8')) as Partial<Record<keyof HoldRecord, unknown>>
       const list = (v: unknown) => (Array.isArray(v) ? v : []).filter((x): x is string => typeof x === 'string')
-      return { tunnels: list(d.tunnels).filter((t) => /^utun\d+$/.test(t)), apps: list(d.apps) }
+      return { tunnels: list(d.tunnels).filter((t) => /^(utun|tonnel)\d+$/.test(t)), apps: list(d.apps) }
     } catch {
       return { tunnels: [], apps: [] }
     }

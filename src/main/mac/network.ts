@@ -1,7 +1,7 @@
 import net from 'node:net'
 import os from 'node:os'
 import { TUN_GATEWAY } from '../vpn/config.ts'
-import { MacError, q, run } from './shell.ts'
+import { SystemError, q, run } from './shell.ts'
 
 const NETWORKSETUP = '/usr/sbin/networksetup'
 const ROUTE = '/sbin/route'
@@ -24,6 +24,8 @@ export interface ServiceProxy {
   proxies: Record<Kind, ProxyState>
   autoUrl: boolean
   bypass: string[]
+  /** Только в Windows: значения реестра, как они записаны. */
+  raw?: Record<string, string>
 }
 
 // ───────────── разбор вывода ─────────────
@@ -48,7 +50,7 @@ export const parseInterface = (text: string) => /^\s*interface:\s*(\S+)/m.exec(t
 
 async function ask(...args: string[]) {
   const r = await run(NETWORKSETUP, args)
-  if (r.code !== 0) throw new MacError('macOS не отдала сетевые настройки')
+  if (r.code !== 0) throw new SystemError('macOS не отдала сетевые настройки')
   return r.stdout
 }
 

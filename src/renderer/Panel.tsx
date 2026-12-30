@@ -17,10 +17,10 @@ const clock = new Intl.DateTimeFormat('ru-RU', { hour: '2-digit', minute: '2-dig
 export const TITLE: Record<ConnectionView['phase'], string> = {
   off: 'VPN выключен', starting: 'Подключаюсь', on: 'Подключено', switching: 'Меняю сервер', offline: 'Нет интернета', searching: 'Ищу живой сервер', lost: 'Сервер не отвечает', stopping: 'Отключаюсь',
 }
-const MODES: [VpnMode, string, string][] = [
-  ['proxy', 'Браузеры и программы', 'Пароль не нужен. Игры идут мимо VPN'],
-  ['tun', 'Весь трафик и игры', 'macOS спросит пароль администратора'],
-]
+const MODES: Record<AppState['os'], [VpnMode, string, string][]> = {
+  mac: [['proxy', 'Браузеры и программы', 'Пароль не нужен. Игры идут мимо VPN'], ['tun', 'Весь трафик и игры', 'macOS спросит пароль администратора']],
+  win: [['proxy', 'Браузеры и программы', 'Разрешение не нужно. Игры идут мимо VPN'], ['tun', 'Весь трафик и игры', 'Windows спросит разрешение']],
+}
 
 export function duration(ms: number): string {
   const m = Math.floor(ms / 60_000)
@@ -100,7 +100,7 @@ export function Panel({ state, onConnect, onDisconnect, onSwitch, onDismissAdvic
           )}
           {!held && <fieldset className="modes" disabled={scanning}>
             <legend>Режим</legend>
-            {MODES.map(([m, name, hint]) => (
+            {MODES[state.os].map(([m, name, hint]) => (
               <label key={m} className={state.prefs.mode === m ? 'on' : ''}>
                 <input type="radio" name="mode" checked={state.prefs.mode === m} onChange={() => onMode(m)} />
                 <span><b>{name}</b><small>{hint}</small></span>
