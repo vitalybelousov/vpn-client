@@ -1,6 +1,6 @@
 // Ставит готовый установщик и проходит путь пользователя в настоящем окне. Снимки в C:\tonnel-lab\shots.
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { launch } from '../smoke/launch.ts'
 import { LAB, ps, run, sleep, world } from './world.ts'
@@ -42,7 +42,4 @@ try {
   console.log(ui.output()); await shot('ошибка').catch(() => {}); await screen('экран-ошибка').catch(() => {}); console.log(e); process.exitCode = 1
 }
 await w.stop()
-// Хранилище снимков из рабочей среды не открывается, поэтому по просьбе печатаем их прямо в журнал.
-if (process.env.PRINT_SHOTS) for (const f of readdirSync(shots)) console.log(`СНИМОК ${f} ${readFileSync(path.join(shots, f)).toString('base64')}`)
-writeFileSync(path.join(shots, 'готово.txt'), '')
 process.exit(process.exitCode ?? 0)

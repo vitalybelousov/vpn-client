@@ -312,6 +312,7 @@ dialog::backdrop { background: #1717174d; }
 .body header { display: flex; align-items: center; justify-content: space-between; margin: 0 -8px 8px 0; }
 .body h2 { font-size: 17px; font-weight: 600; }
 .toggle { display: flex; gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+.toggle + .fine { margin-top: 12px; }
 .toggle b { display: block; font-weight: 550; }
 .toggle small { display: block; color: var(--dim); font-size: 13px; }
 .toggle input { appearance: none; flex: none; width: 36px; height: 22px; margin: 0; border-radius: 11px; background: color-mix(in srgb, var(--text) 22%, transparent); position: relative; }

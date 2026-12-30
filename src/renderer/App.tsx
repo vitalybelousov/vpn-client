@@ -30,9 +30,6 @@ export function App() {
     else if (done) setToast({ text: done, bad: false })
   }, [])
 
-  const os = state?.os
-  useEffect(() => void (document.documentElement.dataset.os = os), [os])
-
   if (!state) return null
   const win = state.os === 'win'
   const badge = state.testMode && <div className="test-badge">Тестовый режим</div>

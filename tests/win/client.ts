@@ -114,7 +114,7 @@ if (process.argv[2] === '--child') {
       await run('pktmon.exe', ['filter', 'remove']); await run('pktmon.exe', ['filter', 'add', 'dns', '-p', '53']); await run('pktmon.exe', ['start', '--capture', '--comp', 'nics', '--file-name', `${LAB}\\dns.etl`])
       try { await f() } finally { await run('pktmon.exe', ['stop']) }
       await run('pktmon.exe', ['etl2txt', `${LAB}\\dns.etl`, '--out', `${LAB}\\dns.txt`])
-      text = readFileSync(`${LAB}\\dns.txt`, 'utf8'); return text.split('\n').filter((l) => /\.53(:| >)/.test(l) && !/\b172\.19\.0\.\d/.test(l))
+      text = readFileSync(`${LAB}\\dns.txt`, 'utf16le'); return text.split('\n').filter((l) => /\.53(:| >)/.test(l) && !/\b172\.19\.0\.\d/.test(l))
     }
     const lookup = (name: string) => ps(`(Resolve-DnsName -Type A -DnsOnly ${name}).Count`)
     const seen = await dns(async () => { await run('nslookup.exe', [`${Date.now()}.example.com`]); await sleep(1000) }); assert.ok(seen.length, `перехват не видит даже обычных запросов: ${text.slice(0, 3000)}`)
