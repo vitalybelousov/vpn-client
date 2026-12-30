@@ -14,7 +14,7 @@ mkdirSync(LAB, { recursive: true })
 
 export const run = (file: string, args: string[], timeout = 30_000) =>
   new Promise<{ code: number; out: string }>((r) => execFile(file, args, { timeout, windowsHide: true, maxBuffer: 1 << 26 }, (e, o, er) => r({ code: e ? (typeof e.code === 'number' ? e.code : -1) : 0, out: o + er })))
-export const ps = async (script: string, timeout?: number) => (await run('powershell.exe', ['-NoProfile', '-Command', `$ProgressPreference='SilentlyContinue'; ${script}`], timeout)).out.trim()
+export const ps = async (script: string, timeout?: number) => (await run('powershell.exe', ['-NoProfile', '-Command', `$ProgressPreference='SilentlyContinue'; [Console]::OutputEncoding=New-Object Text.UTF8Encoding $false; ${script}`], timeout)).out.trim()
 
 /** Имя процесса у сервера своё: проверки ищут оставшиеся ядра приложения по имени. */
 const SERVER = path.join(LAB, 'lab-server.exe')
@@ -31,7 +31,10 @@ export class Server {
     this.#config = JSON.stringify({
       log: { loglevel: 'warning', access: '' },
       inbounds: [{ listen: '0.0.0.0', port, protocol: 'vless', settings: { clients: [{ id }], decryption: 'none' } }],
-      outbounds: [{ protocol: 'freedom', settings: { finalRules: [{ action: 'allow' }] }, streamSettings: { sockopt: { interface: card } } }],
+      // Своим DNS сервер на порт 53 не ходит: всё, что видно там на сетевой карте, ушло мимо туннеля.
+      dns: { servers: ['https://1.1.1.1/dns-query'], queryStrategy: 'UseIPv4' },
+      outbounds: [{ protocol: 'freedom', settings: { domainStrategy: 'UseIPv4', finalRules: [{ action: 'allow' }] }, streamSettings: { sockopt: { interface: card } } }, { protocol: 'dns', tag: 'dns' }],
+      routing: { rules: [{ port: '53', outboundTag: 'dns' }] },
     })
   }
   async start() {

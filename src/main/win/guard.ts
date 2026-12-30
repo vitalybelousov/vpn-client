@@ -1,8 +1,10 @@
 import { spawn } from 'node:child_process'
+import { writeFileSync } from 'node:fs'
+import path from 'node:path'
 import type { Keeper } from '../mac/guard.ts'
 import { CORE_NAME } from '../core/runtimeDir.ts'
 import { encodeReg, NOTIFY, restoreFrom } from './network.ts'
-import { POWERSHELL, PS_ARGS, psq, tool } from './shell.ts'
+import { POWERSHELL, psq, tool } from './shell.ts'
 
 /** У сторожа нет своего окна, и консольная программа открыла бы новое. Поэтому reg.exe запускается явно без окна. */
 const watchdog = (dir: string, pid: number) => `$d=${psq(dir)}
@@ -21,15 +23,18 @@ if ([IO.File]::Exists("$d\\core.pid")) { foreach ($p in [IO.File]::ReadAllLines(
 [IO.Directory]::Delete($d, $true)
 `
 
+/** Путь идёт через переменную: в нём бывают пробелы и кавычки. */
+const LAUNCH = `Start-Process -WindowStyle Hidden -FilePath "$PSHOME\\powershell.exe" -ArgumentList '-NoProfile','-NonInteractive','-Command','& ([scriptblock]::Create([IO.File]::ReadAllText((Join-Path $env:TONNEL_SESSION watch.ps1))))'`
+
 export const keeper: Keeper = {
   file: 'restore.reg',
   encode: encodeReg,
   restore: restoreFrom,
   watch(dir) {
-    const p = spawn(POWERSHELL, PS_ARGS, { detached: true, windowsHide: true, stdio: ['pipe', 'ignore', 'ignore'], cwd: process.env.SystemRoot })
-    p.on('error', () => {})
-    p.stdin.on('error', () => {})
-    p.stdin.end(watchdog(dir, process.pid))
-    p.unref()
+    writeFileSync(path.win32.join(dir, 'watch.ps1'), watchdog(dir, process.pid))
+    // PowerShell без консоли сразу завершается, а обычный дочерний процесс закрылся бы вместе с приложением. Поэтому сторожа со скрытой консолью запускает посредник.
+    spawn(POWERSHELL, ['-NoProfile', '-NonInteractive', '-Command', LAUNCH], { windowsHide: true, stdio: 'ignore', cwd: process.env.SystemRoot, env: { ...process.env, TONNEL_SESSION: dir } })
+      .on('error', () => {})
+      .unref()
   },
 }

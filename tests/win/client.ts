@@ -19,9 +19,11 @@ const cipher = { available: () => true, encrypt: (t: string) => Buffer.from(t).m
 const NL = '🇳🇱 Нидерланды', DE = '🇩🇪 Германия'
 const SITE = 'https://example.com/', OTHER = 'https://www.wikipedia.org/'
 
+/** Всё, что открыла проверка: если она не прошла, следующей это мешать не должно. */
+const opened: Controller[] = []
 async function app(dir = mkdtempSync(path.join(os.tmpdir(), 'тест клиента ')), core = CORE) {
   const c = new Controller({ coreBinary: core, coreSha256: null, version: 'тест', testMode: true, store: new Store(dir, cipher), guard: new Guard(dir, sys.keeper), hold: new Hold(dir), device: new DeviceRegistry(path.join(dir, 'device.json')), onState: () => {}, notify: () => {} })
-  await c.start()
+  await c.start(); opened.push(c)
   const con = () => c.state().connection
   const until = async (f: () => boolean, ms = 30_000) => { const end = Date.now() + ms; while (!f()) { if (Date.now() > end) throw new Error(`Не дождались: ${f} ${JSON.stringify({ phase: con().phase, error: con().error, log: con().log.slice(0, 5).map((l) => l.text) })}`); await sleep(50) } }
   const connect = async (name: string | null = NL) => { await c.connect(name && c.state().servers.find((s) => s.name === name)!.id); assert.equal(con().phase, 'on', JSON.stringify([con().error, con().log.map((l) => l.text)])) }
@@ -61,10 +63,11 @@ if (process.argv[2] === '--child') {
   const only = new RegExp(process.argv[2] ?? '.')
   const test = async (name: string, f: () => Promise<void>) => {
     if (!only.test(name)) return
-    const t = Date.now()
+    const t = Date.now(); opened.length = 0
     try { await f(); await clean(); console.log(`✓ ${name} (${((Date.now() - t) / 1000).toFixed(1)} с)`) } catch (e) {
       failed++; console.log(`✗ ${name}\n`, e)
       console.log((await run('route.exe', ['print', '-4'])).out.slice(0, 5000)); console.log(await ps('Get-Process powershell,tonnel-core -EA 0 | Format-Table Id,Name,Path -Auto | Out-String -Width 200; Get-ChildItem "C:\\Program Files\\Tonnel Core" -Recurse -EA 0 | Format-Table FullName,Length -Auto | Out-String -Width 200'))
+      for (const c of opened) { await c.shutdown().catch(() => {}); await c.release().catch(() => {}) }
     }
   }
   const ready = async (mode: VpnMode, dir?: string) => { const a = await app(dir); if (!a.c.state().source) assert.deepEqual(await a.c.importText(links), { ok: true }); await a.c.setPrefs({ mode }); return a }
@@ -105,7 +108,7 @@ if (process.argv[2] === '--child') {
     // Пакеты на порты DNS смотрим прямо на сетевой карте: мимо туннеля не должен уйти ни один.
     await run('pktmon.exe', ['filter', 'remove']); await run('pktmon.exe', ['filter', 'add', 'dns', '-p', '53']); await run('pktmon.exe', ['start', '--capture', '--comp', 'nics', '--file-name', `${LAB}\\dns.etl`])
     assert.equal(await via(free, SITE), 'vpn'); assert.equal(await via(free, OTHER), 'vpn'); assert.ok((await ps(`(Resolve-DnsName -Type A -DnsOnly www.python.org).Count`)) !== '')
-    await run('pktmon.exe', ['stop']); await run('pktmon.exe', ['etl2txt', `${LAB}\\dns.etl`, '--out', `${LAB}\\dns.txt`]); const leaked = await ps(`@(Select-String -Path '${LAB}\\dns.txt' -Pattern '\\.53:|\\.53 >').Count`); console.log(`   пакетов DNS мимо туннеля: ${leaked}`); assert.equal(leaked, '0')
+    await run('pktmon.exe', ['stop']); await run('pktmon.exe', ['etl2txt', `${LAB}\\dns.etl`, '--out', `${LAB}\\dns.txt`]); const leaked = await ps(`@(Select-String -Path '${LAB}\\dns.txt' -Pattern '\\.53:|\\.53 >').Count`); console.log(`   пакетов DNS мимо туннеля: ${leaked}`); if (leaked !== '0') console.log((await ps(`Select-String -Path '${LAB}\\dns.txt' -Pattern '\.53:|\.53 >' | Select-Object -First 20 | ForEach-Object { $_.Line }`))); assert.equal(leaked, '0')
     assert.equal(await via(aside, OTHER), 'direct', 'программа «без VPN»'); assert.equal(await via(free, 'https://example.org/'), 'direct', 'сайт «без VPN»')
     const v6 = await run('curl.exe', ['-6', '-s', '-m', '4', 'https://ipv6.google.com/']); assert.notEqual(v6.code, 0, 'IPv6 ушёл мимо')
     await a.c.disconnect(); assert.equal(a.con().error, null); await a.c.shutdown()
