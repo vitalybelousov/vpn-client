@@ -68,6 +68,7 @@ if (process.argv[2] === '--child') {
     const t = Date.now(); opened.length = used.length = 0
     try { await f(); await clean(); console.log(`✓ ${name} (${((Date.now() - t) / 1000).toFixed(1)} с)`) } catch (e) {
       failed++; console.log(`✗ ${name}\n`, e)
+      for (const v of ['-4', '-6']) console.log((await run(free.exe, [v, '-s', '-v', '-m', '6', '-o', 'NUL', SITE])).out.split(/\r?\n/).filter((l) => l.startsWith('*')).slice(0, 12).join('\n'))
       console.log((await run('route.exe', ['print', '-4'])).out.slice(0, 5000)); console.log(await ps('Get-Process powershell,tonnel-core -EA 0 | Format-Table Id,Name,Path -Auto | Out-String -Width 200; Get-ChildItem "C:\\Program Files\\Tonnel Core" -Recurse -EA 0 | Format-Table FullName,Length -Auto | Out-String -Width 200'))
       for (const dir of used) await app(dir).catch(() => {})
       for (const c of opened) { await c.shutdown().catch(() => {}); await c.release().catch(() => {}) }
@@ -108,14 +109,15 @@ if (process.argv[2] === '--child') {
   await test('туннель: сайты и DNS идут через VPN, выбранные сайты и программы мимо', async () => {
     const a = await ready('tun'); assert.deepEqual(await a.c.routeApp(aside.exe, 'direct'), { ok: true }); assert.deepEqual(await a.c.routeSites('example.org', 'direct'), { ok: true })
     // Пакеты на порт DNS смотрим прямо на сетевой карте: мимо туннеля не должен уйти ни один. Обмен внутри самого туннеля не в счёт.
+    let text = ''
     const dns = async (f: () => Promise<void>) => {
       await run('pktmon.exe', ['filter', 'remove']); await run('pktmon.exe', ['filter', 'add', 'dns', '-p', '53']); await run('pktmon.exe', ['start', '--capture', '--comp', 'nics', '--file-name', `${LAB}\\dns.etl`])
       try { await f() } finally { await run('pktmon.exe', ['stop']) }
       await run('pktmon.exe', ['etl2txt', `${LAB}\\dns.etl`, '--out', `${LAB}\\dns.txt`])
-      return readFileSync(`${LAB}\\dns.txt`, 'utf8').split('\n').filter((l) => /\.53(:| >)/.test(l) && !/\b172\.19\.0\.\d/.test(l))
+      text = readFileSync(`${LAB}\\dns.txt`, 'utf8'); return text.split('\n').filter((l) => /\.53(:| >)/.test(l) && !/\b172\.19\.0\.\d/.test(l))
     }
     const lookup = (name: string) => ps(`(Resolve-DnsName -Type A -DnsOnly ${name}).Count`)
-    assert.ok((await dns(async () => void (await lookup('www.iana.org')))).length, 'перехват не видит даже обычных запросов')
+    const seen = await dns(async () => { await run('nslookup.exe', [`${Date.now()}.example.com`]); await sleep(1000) }); assert.ok(seen.length, `перехват не видит даже обычных запросов: ${text.slice(0, 3000)}`)
     const t = Date.now(); await a.connect(); console.log(`   подключение за ${((Date.now() - t) / 1000).toFixed(1)} с`)
     const leaked = await dns(async () => { assert.equal(await via(free, SITE), 'vpn'); assert.equal(await via(free, OTHER), 'vpn'); assert.notEqual(await lookup('www.python.org'), '') })
     assert.deepEqual(leaked, [], 'DNS ушёл мимо туннеля')

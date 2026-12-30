@@ -3,6 +3,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
+import { hasGlobalIpv6 } from '../mac/network.ts'
 import { SystemError } from '../mac/shell.ts'
 import { tunIsUp, until, type TunHandle, type TunOptions } from '../mac/tun.ts'
 import { barrierRoutes, buildHoldConfig, buildTunConfig, TUN_LOCAL } from '../vpn/config.ts'
@@ -231,7 +232,9 @@ export async function startTun(o: TunOptions): Promise<TunHandle> {
       id, core: o.core, name, stopFile, appPid: process.pid, takeover: o.takeover,
       sha256: o.sha256 ?? sum(o.core), driverSha256: o.driverSha256 ?? sum(path.join(path.dirname(o.core), DRIVER)),
       config: ascii(buildTunConfig(name, o.link, o.ipv6, o.apps, 'win')),
-      hold: guard ? { config: ascii(buildHoldConfig(name, o.ipv6, o.apps, 'win')), file: o.hold.holdFile(name) } : null,
+      // После сбоя туннель выпускает программы напрямую. Если IPv6 у сети нет, а туннель его берёт, сайт сначала «открывается» по IPv6 и тут же обрывается.
+      // Без туннеля IPv6 всё равно закрыт запасными маршрутами.
+      hold: guard ? { config: ascii(buildHoldConfig(name, hasGlobalIpv6(), o.apps, 'win')), file: o.hold.holdFile(name) } : null,
     }), o.signal)
   } catch (e) {
     if (!o.takeover) await stop()

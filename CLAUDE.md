@@ -72,7 +72,7 @@ scripts/lab.sh suite          # подключение в обоих режим�
 scripts/lab.sh suite "tun:"   # только часть, по названию
 scripts/lab.sh ui             # настоящее окно, снимки в /tmp/shots
 
-npm run dist:win              # установщик для Windows, можно и на Linux
+npm run dist:win              # установщик для Windows, на Linux нужен wine32
 ```
 
 Стенду нужны Linux и root, и он подменяет системные утилиты, поэтому только одноразовая машина. Подключение и окно на Windows проверяет GitHub (`windows.yml`, `tests/win/`), здесь их не запустить. После правок интерфейса посмотрите снимки сами, светлые и тёмные.
