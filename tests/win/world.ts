@@ -24,13 +24,12 @@ export class Server {
   /** Все адреса, к которым ходили через этот сервер. */
   seen: string[] = []
   #config: string
-  raw: string[] = []
   #p: ChildProcess | null = null
   constructor(name: string, port: number, ip: string, card: string) {
     const id = randomUUID()
     this.link = `vless://${id}@${ip}:${port}?type=tcp&security=none&encryption=none#${encodeURIComponent(name)}`
     this.#config = JSON.stringify({
-      log: { loglevel: 'debug', access: '', dnsLog: true },
+      log: { loglevel: 'warning', access: '' },
       inbounds: [{ listen: '0.0.0.0', port, protocol: 'vless', settings: { clients: [{ id }], decryption: 'none' } }],
       // Своим DNS сервер на порт 53 не ходит: всё, что видно там на сетевой карте, ушло мимо туннеля.
       dns: { servers: ['https://1.1.1.1/dns-query'], queryStrategy: 'UseIPv4' },
@@ -42,7 +41,7 @@ export class Server {
     const p = (this.#p = spawn(SERVER, ['run', '-config', 'stdin:', '-format', 'json'], { stdio: ['pipe', 'pipe', 'inherit'] }))
     p.stdin!.end(this.#config)
     let rest = ''
-    p.stdout!.on('data', (b) => { rest += b; const l = rest.split('\n'); rest = l.pop()!; for (const x of l) { this.raw.push(`${Date.now() % 1e6} ${x.slice(20, 260)}`); const m = /accepted (\S+)/.exec(x); if (m) this.seen.push(m[1]!); else if (process.env.TONNEL_DEBUG) console.log('  сервер:', x) } })
+    p.stdout!.on('data', (b) => { rest += b; const l = rest.split('\n'); rest = l.pop()!; for (const x of l) { const m = /accepted (\S+)/.exec(x); if (m) this.seen.push(m[1]!); else if (process.env.TONNEL_DEBUG) console.log('  сервер:', x) } })
     await sleep(700)
   }
   async stop() {
@@ -69,7 +68,8 @@ export function program(name: string) {
   copyFileSync('C:\\Windows\\System32\\curl.exe', exe)
   /** Адрес сайта, до которого дошли, или null. */
   const get = async (url: string, timeout = 6): Promise<string | null> => {
-    const r = await run(exe, ['-s', '-o', 'NUL', '-m', String(timeout), '-w', '%{http_code} %{remote_ip}', url])
+    // Без проверки отзыва: её делает служба Windows отдельным запросом и после смены сети иногда думает шесть секунд. К самому сайту это не относится.
+    const r = await run(exe, ['-s', '--ssl-no-revoke', '-o', 'NUL', '-m', String(timeout), '-w', '%{http_code} %{remote_ip}', url])
     const [code, ip] = r.out.trim().split(' ')
     return r.code === 0 && code !== '000' ? ip! : null
   }
