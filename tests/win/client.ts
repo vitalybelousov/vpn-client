@@ -60,20 +60,23 @@ if (process.argv[2] === '--child') {
     assert.equal(await via(free, SITE), 'direct', 'после отключения сайт должен открываться напрямую')
   }
   let failed = 0
+  /** Папки приложений, которые убивали: после неудачной проверки за ними могла остаться защита, а с ней и закрытый интернет. */
+  const used: string[] = []
   const only = new RegExp(process.argv[2] ?? '.')
   const test = async (name: string, f: () => Promise<void>) => {
     if (!only.test(name)) return
-    const t = Date.now(); opened.length = 0
+    const t = Date.now(); opened.length = used.length = 0
     try { await f(); await clean(); console.log(`✓ ${name} (${((Date.now() - t) / 1000).toFixed(1)} с)`) } catch (e) {
       failed++; console.log(`✗ ${name}\n`, e)
       console.log((await run('route.exe', ['print', '-4'])).out.slice(0, 5000)); console.log(await ps('Get-Process powershell,tonnel-core -EA 0 | Format-Table Id,Name,Path -Auto | Out-String -Width 200; Get-ChildItem "C:\\Program Files\\Tonnel Core" -Recurse -EA 0 | Format-Table FullName,Length -Auto | Out-String -Width 200'))
+      for (const dir of used) await app(dir).catch(() => {})
       for (const c of opened) { await c.shutdown().catch(() => {}); await c.release().catch(() => {}) }
     }
   }
   const ready = async (mode: VpnMode, dir?: string) => { const a = await app(dir); if (!a.c.state().source) assert.deepEqual(await a.c.importText(links), { ok: true }); await a.c.setPrefs({ mode }); return a }
 
   // Готовое приложение само прочитает подписку и правила из этой папки.
-  const prepared = async (mode: VpnMode, rules: (a: Awaited<ReturnType<typeof app>>) => Promise<unknown> = async () => {}) => { const a = await ready(mode); await rules(a); await a.c.shutdown(); return a.dir }
+  const prepared = async (mode: VpnMode, rules: (a: Awaited<ReturnType<typeof app>>) => Promise<unknown> = async () => {}) => { const a = await ready(mode); await rules(a); await a.c.shutdown(); used.push(a.dir); return a.dir }
   const guardSafe = async (a: Awaited<ReturnType<typeof app>>) => assert.deepEqual(await a.c.routeApp(safe.exe, 'guard'), { ok: true })
   /** Всё это время защищённая программа стучится на сайт. Возвращает, сколько раз она прошла мимо VPN. */
   const watchLeaks = () => { let on = true, leaks = 0, through = 0, blocked = 0; const done = (async () => { while (on) { const r = await via(safe, 'https://www.iana.org/'); if (r === 'direct') leaks++; else if (r === 'vpn') through++; else blocked++ } })(); return async () => { on = false; await done; return { leaks, through, blocked } } }
