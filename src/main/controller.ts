@@ -14,15 +14,13 @@ import { downloadSubscription, limitError, trustedRoots } from './import/downloa
 import { fingerprintOf, kinOf } from './import/node.ts'
 import { HAPP_MESSAGE, ImportError, parseSource, unwrapHappLink, type ImportedNode } from './import/parse.ts'
 import { parsePlan, type Plan, type PlanMeta } from './import/plan.ts'
-import { displayNames, listApps, resolveApp } from './mac/apps.ts'
 import type { Guard } from './mac/guard.ts'
 import type { Hold } from './mac/hold.ts'
-import { servicesWithTunnelDns } from './mac/network.ts'
 import { q, run } from './mac/shell.ts'
-import { runAsAdmin } from './mac/tun.ts'
 import { HttpRoute } from './probe/httpRoute.ts'
 import { measureSpeed, SpeedError, type SpeedLimits } from './probe/speed.ts'
 import { parseEndpoint, type Endpoint } from './probe/tunnel.ts'
+import { sys } from './system.ts'
 import type { HistoryRecord, Prefs, Quality, Secrets, Store } from './store.ts'
 import { bindOutbound, buildProbeConfig } from './vpn/config.ts'
 import { Session, type Candidate } from './vpn/session.ts'
@@ -33,6 +31,7 @@ type Entry = ImportedNode & { fp: string; state: NodeState }
 export interface ControllerOptions {
   coreBinary: string
   coreSha256: string | null
+  driverSha256?: string | null
   version: string
   testMode: boolean
   store: Store
@@ -45,7 +44,7 @@ export interface ControllerOptions {
   ownApp?: string | null
   updater?: { view(): UpdateView | null }
   /** Подмены для локального стенда. */
-  test?: { ca: string[]; probeUrl: string; internetUrl: string; whoamiUrl: string; speedUrl?: string; speedLimits?: Partial<SpeedLimits>; upstreamDns?: string[]; finalMs?: number; adviceMs?: number; timing?: Partial<Settings>; appDirs?: string[] }
+  test?: { ca: string[]; probeUrl: string; internetUrl: string; whoamiUrl: string; speedUrl?: string; speedLimits?: Partial<SpeedLimits>; upstreamDns?: string[]; finalMs?: number; adviceMs?: number; timing?: Partial<Settings>; appDirs?: string[]; /** Вид окна для другой системы. */ os?: 'mac' | 'win' }
   onState(s: AppState): void
   notify(text: string): void
 }
@@ -110,6 +109,7 @@ export class Controller {
     this.#session = new Session({
       coreBinary: o.coreBinary,
       coreSha256: o.coreSha256,
+      driverSha256: o.driverSha256,
       guard: o.guard,
       hold: o.hold,
       candidates: () => this.#ordered().map((e): Candidate => ({ id: e.id, name: e.name, outbound: e.outbound })),
@@ -201,15 +201,15 @@ export class Controller {
     await this.#session.checkHold()
     if (this.#session.held) {
       // После сбоя на страже осталась часть с правами администратора, и DNS вернёт она. Пароль для этого не нужен.
-      for (let i = 0; i < 20 && (await servicesWithTunnelDns().catch(() => [])).length; i++) await new Promise((r) => setTimeout(r, 250))
+      for (let i = 0; i < 20 && (await sys.servicesWithTunnelDns().catch(() => [])).length; i++) await new Promise((r) => setTimeout(r, 250))
     } else this.#o.hold.clear()
     if (this.#o.guard.dirty) await this.#o.guard.disarm()
     try {
-      const left = await servicesWithTunnelDns()
+      const left = await sys.servicesWithTunnelDns()
       if (!left.length) return
       const script = left.map((s) => ['/usr/sbin/networksetup', '-setdnsservers', s, 'Empty'].map(q).join(' ')).join('\n')
       await run('/bin/sh', ['-c', script])
-      if ((await servicesWithTunnelDns()).length) await runAsAdmin(script, undefined, 'Прошлый сеанс оборвался. Чтобы вернуть обычный DNS, macOS просит пароль администратора.')
+      if ((await sys.servicesWithTunnelDns()).length) await sys.runAsAdmin(script, undefined, sys.text.repairDns)
     } catch {
       // Второй адрес в списке DNS рабочий, поэтому сайты открываются и без починки.
     }
@@ -524,10 +524,10 @@ export class Controller {
     const known = apps.find((a) => a.path === path)
     if (!route) return this.#setSplit({ apps: apps.filter((a) => a.path !== path) })
     if (known) return this.#setSplit({ apps: apps.map((a) => (a.path === path ? { path, name: a.name, ...route } : a)) })
-    const real = await resolveApp(path)
-    if (!real) return { ok: false, error: 'Это не программа. Выберите файл из папки «Программы»' }
+    const real = await sys.resolveApp(path)
+    if (!real) return { ok: false, error: sys.text.notApp }
     if (real === this.#o.ownApp) return { ok: false, error: 'Для самого «Тоннеля» правило не нужно' }
-    const name = this.#apps.get(real)?.name ?? (await displayNames([real]))[0]!
+    const name = this.#apps.get(real)?.name ?? (await sys.displayNames([real]))[0]!
     // Пока узнавали название, список мог измениться.
     const now = this.#prefs.split.apps.filter((a) => a.path !== real)
     return this.#setSplit({ apps: [...now, { path: real, name, ...route }] })
@@ -535,11 +535,16 @@ export class Controller {
 
   /** Установленные программы и те, у которых уже есть правило, даже если их удалили. */
   async installedApps(): Promise<InstalledApp[]> {
-    const found = await listApps(this.#o.test?.appDirs, this.#o.ownApp ?? null)
+    const found = await sys.listApps(this.#o.test?.appDirs, this.#o.ownApp ?? null)
     const extra = this.#prefs.split.apps.filter((a) => !found.some((f) => f.path === a.path))
-    const list = await Promise.all([...found, ...extra].map(async ({ path, name }): Promise<InstalledApp> => ({ path, name, icon: this.#apps.get(path)?.icon ?? (await this.#o.icon?.(path).catch(() => null)) ?? null })))
+    const list = await Promise.all([...found, ...extra].map(async ({ path, name }): Promise<InstalledApp> => ({ path, name, icon: this.#apps.get(path)?.icon ?? (await this.#icon(path)) ?? null })))
     this.#apps = new Map(list.map((a) => [a.path, a]))
     return list
+  }
+
+  async #icon(path: string): Promise<string | null> {
+    const file = await sys.iconOf(path).catch(() => null)
+    return (file && (await this.#o.icon?.(file).catch(() => null))) ?? null
   }
 
   async reconnect(): Promise<Reply> {
@@ -551,7 +556,7 @@ export class Controller {
 
   /** Снимает защиту, которая осталась после сбоя. */
   async release(): Promise<Reply> {
-    return (await this.#session.release()) ? { ok: true } : { ok: false, error: 'Снять защиту не удалось. Повторите или перезагрузите Mac: после перезагрузки её не будет' }
+    return (await this.#session.release()) ? { ok: true } : { ok: false, error: sys.text.notReleased }
   }
 
   // ───────────── подбор ─────────────
@@ -817,6 +822,7 @@ export class Controller {
     })
     return structuredClone({
       version: this.#o.version,
+      os: this.#o.test?.os ?? sys.os,
       testMode: this.#o.testMode,
       source: s && this.#entries.size ? { name: s.name, updatedAt: s.updatedAt, canRefresh: s.url !== null, ...this.#summary, busy: this.#sourceBusy, error: this.#sourceError, saved: this.#saved, plan: s.plan ? (plan as PlanView) : null, link: site ? 'site' : support ? 'support' : null } : null,
       locked: this.#o.store.locked,

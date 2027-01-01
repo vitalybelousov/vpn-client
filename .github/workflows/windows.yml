@@ -1,0 +1,51 @@
+# Проверки и установщик для Windows на настоящей Windows. Ничего не публикует и секретов не видит.
+name: Windows
+
+on:
+  pull_request:
+    paths: [src/**, tests/win/**, tests/unit/**, scripts/**, build/**, electron-builder.yml, core-manifest.json, package-lock.json, .github/workflows/windows.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-app-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  connect:
+    name: Подключение, ${{ matrix.part }}
+    runs-on: windows-2025
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [прокси, туннель, защита]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 22 }
+      - run: npm ci
+      - run: npm run core
+      - run: node tests/win/client.ts "^${{ matrix.part }}"
+
+  app:
+    name: Установщик и окно
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 22 }
+      - run: npm ci
+      - run: npm run dist:win
+      # Остальные файлы проверяют части для Mac и запускают /bin/sh.
+      - run: npx vitest run tests/unit --exclude "**/{client,guard,hold,release,runtime,split,update}.test.ts"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: Tonnel-Windows, path: release/*.exe, retention-days: 30, if-no-files-found: error }
+      - run: node tests/win/ui.ts
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with: { name: shots-windows, path: C:\tonnel-lab\shots, retention-days: 7 }

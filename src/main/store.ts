@@ -5,6 +5,7 @@ import type { Warned } from '../shared/plan.ts'
 import { NO_SPLIT, type AppRule, type Route, type SiteRule, type Split } from '../shared/split.ts'
 import type { Trail } from '../shared/trail.ts'
 import type { Plan } from './import/plan.ts'
+import { sys } from './system.ts'
 import { parseAddress } from './vpn/split.ts'
 
 export interface Cipher {
@@ -80,7 +81,7 @@ function readSplit(v: unknown): Split {
       return []
     }
   })
-  const apps = list(d.apps).flatMap((r): AppRule[] => (typeof r.path === 'string' && /^\/.+\.app$/i.test(r.path) && typeof r.name === 'string' ? [{ path: r.path, name: r.name, route: r.route as Route, ...(r.guard === true && r.route === 'vpn' ? { guard: true as const } : {}) }] : []))
+  const apps = list(d.apps).flatMap((r): AppRule[] => (typeof r.path === 'string' && sys.appPath.test(r.path) && typeof r.name === 'string' ? [{ path: r.path, name: r.name, route: r.route as Route, ...(r.guard === true && r.route === 'vpn' ? { guard: true as const } : {}) }] : []))
   return { rest: d.rest === 'direct' ? 'direct' : 'vpn', apps, sites }
 }
 

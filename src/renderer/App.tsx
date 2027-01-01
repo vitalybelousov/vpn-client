@@ -31,13 +31,14 @@ export function App() {
   }, [])
 
   if (!state) return null
+  const win = state.os === 'win'
   const badge = state.testMode && <div className="test-badge">Тестовый режим</div>
   if (!state.source) return (
     <>
       {badge}
       {/* Обновление может чинить как раз добавление подписки, поэтому предлагаем его и здесь. */}
       {state.update && <div className="on-welcome"><Update u={state.update} vpnOn={false} mode={state.prefs.mode} onInstall={() => void api.installUpdate()} onDismiss={() => void act(api.dismissUpdate())} /></div>}
-      <Welcome locked={state.locked} />
+      <Welcome locked={state.locked} win={state.os === 'win'} />
     </>
   )
   return (
@@ -48,9 +49,9 @@ export function App() {
       {dialog === 'settings' && (
         <Dialog title="Настройки" onClose={() => setDialog(null)}>
           <Toggle on={state.prefs.autoSwitch} onChange={(autoSwitch) => void act(api.setPrefs({ autoSwitch }))} title="Менять сервер, если он пропал" text="Приложение проверяет сервер каждые две секунды. Если он молчит, переключается на запасной сам. Обратно не возвращается, чтобы не рвать соединения второй раз." />
-          <Version version={state.version} onFound={() => setDialog(null)} />
+          {win ? <p className="fine">Версия {state.version}. Чтобы обновиться, установите новую поверх этой: подписка и настройки останутся.</p> : <Version version={state.version} onFound={() => setDialog(null)} />}
           <div className="actions">
-            <button onClick={() => { setDialog(null); void act(api.chooseUpdate()) }}>Обновить из файла…</button>
+            {!win && <button onClick={() => { setDialog(null); void act(api.chooseUpdate()) }}>Обновить из файла…</button>}
             <button onClick={() => void act(api.copyReport(), 'Отчёт скопирован')}>Скопировать отчёт о неполадке</button>
             <Confirm label="Удалить подписку" sure="Точно удалить?" onYes={() => { setDialog(null); void act(api.forget()) }} />
           </div>
@@ -112,7 +113,7 @@ function Dialog({ title, children, onClose }: { title: string; children: ReactNo
   )
 }
 
-function Welcome({ locked }: { locked: boolean }) {
+function Welcome({ locked, win }: { locked: boolean; win: boolean }) {
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<Extract<Reply, { ok: false }> | null>(null)
@@ -132,7 +133,7 @@ function Welcome({ locked }: { locked: boolean }) {
       <form onSubmit={(e) => (e.preventDefault(), submit())}>
         <h1>Добавьте подписку</h1>
         <p className="lead">Скопируйте ссылку у провайдера VPN или в личном кабинете. Подойдёт та же, что стоит в Happ.</p>
-        {locked && <p className="note bad">Сохранённую подписку прочитать не удалось: macOS не дала доступ к «Связке ключей». Добавьте её заново.</p>}
+        {locked && <p className="note bad">Сохранённую подписку прочитать не удалось: {win ? 'Windows не смогла её расшифровать' : 'macOS не дала доступ к «Связке ключей»'}. Добавьте её заново.</p>}
         <button type="button" className="primary big" disabled={busy} onClick={() => void run(() => api.importClipboard())}>{busy ? 'Загружаю…' : 'Вставить из буфера'}</button>
         <label htmlFor="source">Или введите вручную</label>
         <div className="manual">

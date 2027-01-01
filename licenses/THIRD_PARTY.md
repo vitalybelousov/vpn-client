@@ -3,6 +3,7 @@
 | Компонент | Версия | Лицензия | Исходный код |
 |---|---|---|---|
 | Xray-core | 26.11.9 | MPL-2.0 | https://github.com/XTLS/Xray-core/tree/v26.11.9 |
+| Wintun, только в версии для Windows | 0.14.1 | Wintun Prebuilt Binaries License, текст в `core/LICENSE-Wintun.txt` | https://www.wintun.net/ |
 | Electron | 45.8.2 | MIT | https://github.com/electron/electron/tree/v45.8.2 |
 | Chromium, Node.js, FFmpeg в составе Electron | из Electron 45.8.2 | BSD, MIT, LGPL-2.1 и другие, полный список в `LICENSES.chromium.html` рядом с приложением | https://github.com/electron/electron/tree/v45.8.2 |
 | React и React DOM, Scheduler | 19.3.1, 0.28.0 | MIT | https://github.com/facebook/react |

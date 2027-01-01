@@ -13,6 +13,8 @@ import { trustedRoots } from './import/download.ts'
 import { Guard } from './mac/guard.ts'
 import { Hold } from './mac/hold.ts'
 import { keychainCipher } from './mac/keychain.ts'
+import { sys } from './system.ts'
+import { shortcuts } from './win/apps.ts'
 import { popupBounds, POPUP_WIDTH } from './popup.ts'
 import { Store, type Cipher } from './store.ts'
 import { UpdateError } from './update/format.ts'
@@ -24,13 +26,19 @@ import trayOff from '../../build/tray-off.png'
 import trayOff2 from '../../build/tray-off@2x.png'
 import trayOn from '../../build/tray-on.png'
 import trayOn2 from '../../build/tray-on@2x.png'
+import trayWinOff from '../../build/tray-win-off.png'
+import trayWinOff2 from '../../build/tray-win-off@2x.png'
+import trayWinOn from '../../build/tray-win-on.png'
+import trayWinOn2 from '../../build/tray-win-on@2x.png'
 
 declare const __APP_VERSION__: string
-declare const __CORE_SHA256__: string | null
+/** Суммы ядра и драйвера туннеля по системам. */
+declare const __CORE_SHA256__: Partial<Record<string, string>>
 
 /** Локальный стенд. Включается только явным ключом и всегда виден в окне. */
 const testMode = process.argv.includes('--test-mode')
 const mac = process.platform === 'darwin'
+const win32 = process.platform === 'win32'
 
 protocol.registerSchemesAsPrivileged([{ scheme: 'app', privileges: { standard: true, secure: true } }])
 app.enableSandbox()
@@ -40,17 +48,21 @@ app.commandLine.appendSwitch('disable-background-networking')
 app.commandLine.appendSwitch('disable-component-update')
 if (testMode && process.env.TONNEL_USER_DATA) app.setPath('userData', process.env.TONNEL_USER_DATA)
 
-if (!mac && !testMode) {
-  console.error('Эта версия работает только на macOS')
+// По этому имени Windows узнаёт, чьи это уведомления.
+if (win32) app.setAppUserModelId('app.tonnel.desktop')
+
+if (!mac && !win32 && !testMode) {
+  console.error('Приложение работает только на macOS и Windows')
   app.exit(1)
 } else if (!app.requestSingleInstanceLock()) app.exit(0)
 else main()
 
+const coreFile = win32 ? `${CORE_NAME}.exe` : CORE_NAME
 function corePath(): string {
-  return app.isPackaged ? path.join(process.resourcesPath, 'core', CORE_NAME) : path.join(app.getAppPath(), 'vendor', 'core', `${process.platform}-${process.arch}`, CORE_NAME)
+  return app.isPackaged ? path.join(process.resourcesPath, 'core', coreFile) : path.join(app.getAppPath(), 'vendor', 'core', `${process.platform}-${process.arch}`, coreFile)
 }
 
-/** Версия 0.1.0 шифровала подписку сама. Нужен, чтобы один раз прочитать её файл. */
+/** На Mac так шифровала версия 0.1.0, и её файл нужно один раз прочитать. В Windows это основной способ: ключ хранит система. */
 const builtin: Cipher = {
   available: () => safeStorage.isEncryptionAvailable(),
   encrypt: (t) => safeStorage.encryptString(t),
@@ -125,6 +137,7 @@ function main() {
     const test = testMode && process.env.TONNEL_TEST ? (JSON.parse(readFileSync(process.env.TONNEL_TEST, 'utf8')) as NonNullable<ControllerOptions['test']> & { core?: string; update?: { dir: string; app: string; key: string; url?: string } }) : undefined
     const upd = test?.update
     const updatesDir = upd?.dir ?? path.join(app.getPath('home'), 'Tonnel')
+    if (win32) shortcuts.read = (lnk) => shell.readShortcutLink(lnk).target
     updater = new Updater({
       dir: updatesDir,
       app: upd?.app ?? (mac && app.isPackaged ? path.resolve(process.execPath, '..', '..', '..') : null),
@@ -136,17 +149,19 @@ function main() {
     })
     controller = new Controller({
       updater,
-      ownApp: mac && app.isPackaged ? path.resolve(process.execPath, '..', '..', '..') : null,
+      ownApp: !app.isPackaged ? null : mac ? path.resolve(process.execPath, '..', '..', '..') : process.execPath,
       icon: async (file) => {
         const image = await app.getFileIcon(file, { size: 'normal' })
         return image.isEmpty() ? null : image.toDataURL()
       },
       coreBinary: test?.core ?? corePath(),
-      coreSha256: app.isPackaged && mac ? __CORE_SHA256__ : null,
+      // Пустая сумма ни с чем не совпадёт: собранное без ядра приложение не должно запускать что попало.
+      coreSha256: app.isPackaged ? (__CORE_SHA256__[`${process.platform}-${process.arch}`] ?? '') : null,
+      driverSha256: app.isPackaged ? (__CORE_SHA256__['wintun'] ?? '') : null,
       version: __APP_VERSION__,
       testMode,
-      store: new Store(userData, await keychainCipher(test ? { available: () => false, encrypt: () => Buffer.alloc(0), decrypt: () => '' } : builtin)),
-      guard: new Guard(userData),
+      store: new Store(userData, win32 ? builtin : await keychainCipher(test ? { available: () => false, encrypt: () => Buffer.alloc(0), decrypt: () => '' } : builtin)),
+      guard: new Guard(userData, sys.keeper),
       hold: new Hold(userData),
       device: new DeviceRegistry(device, process.getSystemVersion()),
       ...(test ? { test } : {}),
@@ -169,13 +184,14 @@ function main() {
     buildMenu(quit)
     tray = new Tray(icon(false))
     tray.setToolTip('Тоннель')
-    if (mac) listenTray(tray)
+    listenTray(tray)
     // На стенде значка в строке меню нет, вместо щелчка по нему сигнал.
-    if (testMode) process.on('SIGUSR2', togglePopup)
+    if (testMode && !win32) process.on('SIGUSR2', togglePopup)
     win = createWindow()
     popup = createPopup()
     await controller.start()
-    updater.start()
+    // Файлов обновления для Windows пока нет: новую версию ставят поверх старой.
+    if (!win32) updater.start()
     remote = new Remote({
       url: upd?.url ?? UPDATE_URL,
       dir: updatesDir,
@@ -239,7 +255,7 @@ function main() {
   }
 
   async function chooseApp(route: Route): Promise<Reply> {
-    const r = await dialog.showOpenDialog(win!, { title: 'Выберите программу', defaultPath: '/Applications', properties: ['openFile'], filters: [{ name: 'Программы', extensions: ['app'] }] })
+    const r = await dialog.showOpenDialog(win!, { title: 'Выберите программу', defaultPath: win32 ? process.env.ProgramFiles : '/Applications', properties: ['openFile'], filters: [{ name: 'Программы', extensions: win32 ? ['exe'] : ['app'] }] })
     const file = r.filePaths[0]
     return file ? controller.routeApp(file, route) : { ok: true }
   }
@@ -250,9 +266,10 @@ function main() {
   function icon(on: boolean) {
     const cached = images.get(on)
     if (cached) return cached
-    const img = nativeImage.createFromDataURL(on ? trayOn : trayOff)
-    img.addRepresentation({ scaleFactor: 2, dataURL: on ? trayOn2 : trayOff2 })
-    img.setTemplateImage(true)
+    const img = nativeImage.createFromDataURL(win32 ? (on ? trayWinOn : trayWinOff) : on ? trayOn : trayOff)
+    img.addRepresentation({ scaleFactor: 2, dataURL: win32 ? (on ? trayWinOn2 : trayWinOff2) : on ? trayOn2 : trayOff2 })
+    // Mac сам красит значок под строку меню, в Windows он цветной и виден на любой панели задач.
+    if (!win32) img.setTemplateImage(true)
     images.set(on, img)
     return img
   }
@@ -291,8 +308,6 @@ function main() {
       { label: 'Открыть окно', click: show },
       { label: 'Завершить Тоннель', click: () => void quit() },
     ])
-    // На Mac меню открывает правый щелчок: заданное значку, оно перехватило бы и левый.
-    if (!mac) tray.setContextMenu(trayMenu)
   }
 
   // ───────────── окошко под значком ─────────────
@@ -303,11 +318,14 @@ function main() {
       hidePopup()
       if (trayMenu) t.popUpContextMenu(trayMenu)
     }
+    // О самом нажатии Windows не сообщает, но окошко и там закрывается до щелчка.
+    const justClosed = () => !!popup?.isVisible() || Date.now() - popupHiddenAt < (win32 ? 400 : 200)
     // Нажатие на значок уводит фокус, и открытое окошко закрывается раньше, чем придёт щелчок. Иначе он открыл бы его снова.
     let wasOpen = false
-    t.on('mouse-down', () => (wasOpen = !!popup?.isVisible() || Date.now() - popupHiddenAt < 200))
+    t.on('mouse-down', () => (wasOpen = justClosed()))
     t.on('click', (e) => {
-      if (e.ctrlKey) return menu()
+      if (mac && e.ctrlKey) return menu()
+      if (win32) wasOpen = justClosed()
       if (wasOpen) hidePopup()
       else showPopup()
       wasOpen = false

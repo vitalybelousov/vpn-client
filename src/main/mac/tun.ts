@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { barrierRoutes, buildHoldConfig, buildTunConfig, TUN_LOCAL, type LocalPorts, type ProcessRules } from '../vpn/config.ts'
 import { barrierUp, type Hold } from './hold.ts'
-import { MacError, q, run } from './shell.ts'
+import { SystemError, q, run } from './shell.ts'
 
 /**
  * Запасные маршруты в никуда: пока они стоят, упавший туннель не открывает путь мимо VPN.
@@ -168,10 +168,10 @@ export async function runAsAdmin(script: string, signal?: AbortSignal, prompt = 
   ], 180_000, signal)
   if (r.code === 0) return
   const code = Number(/\((-?\d+)\)\s*$/.exec(r.stderr.trim())?.[1] ?? 0)
-  if (code === -128) throw Object.assign(new MacError('Пароль не введён, поэтому весь трафик направить в VPN нельзя'), { cancelled: true })
-  if (code === 71) throw new MacError('Файл сетевого ядра изменён или повреждён. Скачайте приложение заново')
-  if (code === 72) throw new MacError(/file exists/i.test(r.stderr) ? 'Маршруты занял другой VPN. Отключите его и повторите' : 'Не удалось создать туннель')
-  throw new MacError('macOS не дала прав администратора')
+  if (code === -128) throw Object.assign(new SystemError('Пароль не введён, поэтому весь трафик направить в VPN нельзя'), { cancelled: true })
+  if (code === 71) throw new SystemError('Файл сетевого ядра изменён или повреждён. Скачайте приложение заново')
+  if (code === 72) throw new SystemError(/file exists/i.test(r.stderr) ? 'Маршруты занял другой VPN. Отключите его и повторите' : 'Не удалось создать туннель')
+  throw new SystemError('macOS не дала прав администратора')
 }
 
 export const tunIsUp = (name: string) => (os.networkInterfaces()[name] ?? []).some((a) => a.address === TUN_LOCAL)
@@ -197,9 +197,29 @@ export interface TunHandle {
   stop(): Promise<boolean>
   /** Оставляет туннель на страже без приложения. */
   hold(): Promise<boolean>
+  /** Ядро, которым приложению нужно пользоваться, пока туннель стоит. Нет поля: прежним. */
+  core?: string
 }
 
-const until = async (done: () => boolean | Promise<boolean>, times: number) => {
+export interface TunOptions {
+  signal: AbortSignal
+  core: string
+  /** Суммы, записанные при сборке. null при запуске из исходников. */
+  sha256: string | null
+  /** Драйвер туннеля, он есть только в Windows. */
+  driverSha256: string | null
+  dir: string
+  link: NonNullable<LocalPorts['link']>
+  ipv6: boolean
+  apps: ProcessRules
+  dns: { apply: string; restore: string }
+  hold: Hold
+  /** Защита уже стоит, её нужно принять, не открывая путь мимо VPN. */
+  takeover: boolean
+  names: string[]
+}
+
+export const until = async (done: () => boolean | Promise<boolean>, times: number) => {
   for (let i = 0; i < times; i++) {
     if (await done()) return true
     await new Promise((r) => setTimeout(r, 150))
@@ -207,7 +227,7 @@ const until = async (done: () => boolean | Promise<boolean>, times: number) => {
   return done()
 }
 
-export async function startTun(o: { signal: AbortSignal; core: string; sha256: string | null; dir: string; link: NonNullable<LocalPorts['link']>; ipv6: boolean; apps: ProcessRules; dns: { apply: string; restore: string }; hold: Hold; /** Защита уже стоит, её нужно принять, не открывая путь мимо VPN. */ takeover: boolean; names: string[] }): Promise<TunHandle> {
+export async function startTun(o: TunOptions): Promise<TunHandle> {
   const name = freeName()
   const guard = o.apps.guard.length > 0
   const stopFile = guard ? o.hold.stopFile(name) : path.join(o.dir, `stop-${name}`)

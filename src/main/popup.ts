@@ -3,7 +3,7 @@ const GAP = 4
 
 interface Box { x: number; y: number; width: number; height: number }
 
-/** Место окошка: по центру под значком, но целиком на том же экране. */
+/** Место окошка: по центру под значком, а если панель задач внизу, то над ней. Всегда целиком на том же экране. */
 export function popupBounds(icon: Box, area: Box, height: number): Box {
   const h = Math.min(height, area.height - GAP * 2)
   const clamp = (v: number, from: number, to: number) => Math.round(Math.max(from, Math.min(v, to)))

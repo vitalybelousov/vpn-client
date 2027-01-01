@@ -20,7 +20,7 @@ export function run(file: string, args: string[], timeoutMs = 10_000, signal?: A
 }
 
 /** Команда не выполнилась. Текст для пользователя, без подробностей системы. */
-export class MacError extends Error {
+export class SystemError extends Error {
   /** Пользователь сам закрыл окно с паролем. */
   cancelled = false
 }

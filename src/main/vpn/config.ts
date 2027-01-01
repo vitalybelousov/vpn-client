@@ -5,7 +5,9 @@ import { groupSites, PRIVATE_NETWORKS, type CompiledSite } from './split.ts'
 
 type Obj = Record<string, unknown>
 
-/** Внутренняя сеть туннеля. Ядро на Mac берёт себе следующий адрес, 172.19.0.2. */
+export type Os = 'mac' | 'win'
+
+/** Внутренняя сеть туннеля. У самого компьютера в ней следующий адрес, 172.19.0.2. Ядро на Mac берёт его само, в Windows его нужно назвать. */
 export const TUN_GATEWAY = '172.19.0.1'
 export const TUN_LOCAL = '172.19.0.2'
 /** Служебный маршрут мимо VPN: по нему видно, есть ли интернет вообще. */
@@ -22,7 +24,7 @@ export type Lane = 'rest' | Route | 'guard'
 export const LANES: Lane[] = ['rest', 'vpn', 'direct', 'guard']
 
 export interface LocalPorts {
-  /** Вход для системного прокси. Без пароля: macOS не умеет хранить его для системных настроек. */
+  /** Вход для системного прокси. Без пароля: система не умеет хранить его в своих настройках. */
   http?: number
   /**
    * Вход для туннеля. Закрыт случайными ключами на один сеанс, по одному на полосу.
@@ -182,7 +184,7 @@ export function buildTunnelConfig(entries: CoreEntry[], p: TunnelPlan): Obj {
 export interface ProcessRules extends Record<Route, string[]> {
   /** Те, кого нельзя выпускать без VPN. */
   guard: string[]
-  /** Кого закрыть вместе с ними, когда VPN прервался: общий процесс macOS, который показывает сайты внутри программ. */
+  /** Кого закрыть вместе с ними, когда VPN прервался: общий процесс системы, который показывает сайты внутри программ. */
   shared: string[]
 }
 
@@ -198,27 +200,29 @@ export const barrierRoutes = (v6: boolean) => spread(v6).map((r) => cidr(r.at, r
 /** Те же адреса, но каждый кусок разрезан пополам: такие маршруты macOS предпочтёт запасным. */
 const overBarrier = (v6: boolean) => spread(v6).flatMap((r) => (r.bits === 8 && !v6 ? [`${r.at}.0.0.0/9`, `${r.at}.128.0.0/9`] : [cidr(r.at, r.bits + 1, v6), r.bits === 8 ? '180::/9' : cidr(r.at + (1 << (7 - r.bits)), r.bits + 1, v6)]))
 
-const tunInbound = (name: string, ipv6: boolean, guard: boolean): Obj => ({
+/** В Windows DNS принадлежит туннелю и исчезает вместе с ним. Она спрашивает серверы всех сетей сразу, поэтому мимо туннеля их закрывает ядро. */
+const winDns = { dns: [TUN_GATEWAY], autoSystemWfpBlockLeak: ['dns', 'misconfigtun'] }
+const tunInbound = (name: string, ipv6: boolean, guard: boolean, os: Os, dns: boolean): Obj => ({
   tag: 'tun', protocol: 'tun',
   settings: {
-    name, mtu: 1500, gateway: [`${TUN_GATEWAY}/30`], autoOutboundsInterface: 'auto',
+    name, mtu: 1500, gateway: [`${os === 'win' ? TUN_LOCAL : TUN_GATEWAY}/30`], ...(os === 'win' && dns ? winDns : {}), autoOutboundsInterface: 'auto',
     autoSystemRoutingTable: guard ? [...overBarrier(false), ...(ipv6 ? overBarrier(true) : [])] : ipv6 ? ['0.0.0.0/0', '::/0'] : ['0.0.0.0/0'],
   },
 })
-/** Любая программа, которую удалось узнать: путь к ней всегда начинается с косой черты. */
-const KNOWN = ['/']
+/** Любая программа, которую удалось узнать. На Mac путь начинается с косой черты, в Windows с буквы диска или с имени компьютера в сети, а у её ядра пути нет. */
+const KNOWN: Record<Os, string[]> = { mac: ['/'], win: [...Array.from({ length: 26 }, (_, i) => `${String.fromCharCode(65 + i)}:/`), '//', ':System'] }
 
 /** Конфигурация части с правами администратора. Ключей VPN в ней нет: только туннель, выбранные программы и локальный вход. */
-export function buildTunConfig(name: string, link: NonNullable<LocalPorts['link']>, ipv6: boolean, apps: ProcessRules = NO_PROCESSES): Obj {
+export function buildTunConfig(name: string, link: NonNullable<LocalPorts['link']>, ipv6: boolean, apps: ProcessRules = NO_PROCESSES, os: Os = 'mac'): Obj {
   const guard = apps.guard.length > 0
-  const lanes: Record<string, string[]> = { guard: apps.guard, vpn: [...apps.vpn, ...apps.shared], direct: apps.direct, rest: guard ? KNOWN : [] }
+  const lanes: Record<string, string[]> = { guard: apps.guard, vpn: [...apps.vpn, ...apps.shared], direct: apps.direct, rest: guard ? KNOWN[os] : [] }
   const rules = Object.entries(lanes).filter(([, list]) => list.length).map(([lane, list]) => ({ type: 'field', inboundTag: ['tun'], process: list, outboundTag: lane }))
   // Первый выход берётся для трафика без правила. Прямого выхода здесь нет: дорогу выбирает второе ядро.
   // Если есть кого защищать, неузнанная программа тоже считается защищённой.
   const order = guard ? [...LANES].reverse() : LANES
   return {
     log: { loglevel: 'warning', access: 'none' },
-    inbounds: [tunInbound(name, ipv6, guard)],
+    inbounds: [tunInbound(name, ipv6, guard, os, true)],
     outbounds: order.map((lane) => ({ tag: lane, protocol: 'vless', settings: { address: '127.0.0.1', port: link.port, id: link.ids[lane], encryption: 'none' } })),
     ...(rules.length ? { routing: { domainStrategy: 'AsIs', rules } } : {}),
   }
@@ -228,16 +232,16 @@ export function buildTunConfig(name: string, link: NonNullable<LocalPorts['link'
  * Защита после сбоя: приложения и VPN уже нет, ядро с правами администратора осталось одно.
  * Защищённые программы закрыты, остальные идут напрямую. Кого узнать не удалось, тот тоже закрыт.
  */
-export function buildHoldConfig(name: string, ipv6: boolean, apps: ProcessRules): Obj {
+export function buildHoldConfig(name: string, ipv6: boolean, apps: ProcessRules, os: Os = 'mac'): Obj {
   return {
     log: { loglevel: 'warning', access: 'none' },
-    inbounds: [tunInbound(name, ipv6, true)],
+    inbounds: [tunInbound(name, ipv6, true, os, false)],
     outbounds: [{ tag: 'block', protocol: 'blackhole' }, { tag: 'direct', ...directOutbound(null) }],
     routing: {
       domainStrategy: 'AsIs',
       rules: [
         { type: 'field', inboundTag: ['tun'], process: [...apps.guard, ...apps.shared], outboundTag: 'block' },
-        { type: 'field', inboundTag: ['tun'], process: KNOWN, outboundTag: 'direct' },
+        { type: 'field', inboundTag: ['tun'], process: KNOWN[os], outboundTag: 'direct' },
       ],
     },
   }
